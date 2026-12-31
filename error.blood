@@ -1,0 +1,28 @@
+/// Error types for MAVLink v1 (`0xFE`) and v2 (`0xFD`) binary wire decoding,
+/// CRC-16/MCRF4XX validation, SHA-256 packet signing, and zero-alloc encoding.
+namespace mavlink_wire
+
+/// Wire protocol, framing, checksum, signing, dialect, and buffer errors.
+@derive(Copy, Eq, Show)
+pub enum MavlinkError {
+    /// Input ended before the required header, payload, checksum, or signature bytes were available.
+    Truncated { needed: u64, available: u64 }
+    /// Start-of-frame marker byte is neither MAVLink v1 (`0xFE`) nor MAVLink v2 (`0xFD`).
+    BadMagic { found: u8 }
+    /// Computed CRC-16/MCRF4XX (+ `CRC_EXTRA`) did not match the 16-bit wire checksum.
+    BadChecksum { expected: u16, actual: u16 }
+    /// MAVLink v2 header carries unknown incompatibility flag bits outside `IFLAG_SIGNED` (`0x01`).
+    UnsupportedIncompatFlags { flags: u8 }
+    /// MAVLink v2 SHA-256_48 packet signature is missing or failed constant-time verification.
+    BadSignature
+    /// Caller-supplied destination slice is too small for the encoded MAVLink frame or payload.
+    BufferTooSmall { needed: u64, available: u64 }
+    /// Message ID is not part of the built-in `common` dialect lookup table.
+    UnknownMessageId { msgid: u32 }
+    /// Message ID exceeds 255 (or cannot be represented in MAVLink v1 wire framing).
+    InvalidVersionForMessage { msgid: u32 }
+    /// Payload length exceeds MAVLink wire maximum (`255` bytes).
+    PayloadTooLarge { max: u64, actual: u64 }
+    /// Packet signing secret key length is not exactly 32 bytes.
+    InvalidKeyLength { len: u64 }
+}

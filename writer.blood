@@ -1,0 +1,403 @@
+/// Zero-allocation (`SliceMavlinkWriter`) and growable (`MavlinkWriter`) MAVLink v1 & v2
+/// wire frame writers with automatic v2 zero-truncation, CRC-16/MCRF4XX + `CRC_EXTRA`,
+/// and optional MAVLink v2 SHA-256_48 packet signing (`IFLAG_SIGNED = 0x01`).
+namespace mavlink_wire
+
+/// Store a 48-bit little-endian unsigned timestamp into `dst[at..at + 6]`.
+@inline(always)
+@overflow(wrap)
+priv fn store_u48_le(mut dst: [u8], at: u64, ts: u64) {
+    std.bytes.store_u32_le_slice(mut dst, at, ts.to_u32())
+    std.bytes.store_u16_le_slice(mut dst, at + 4u64, (ts >> 32u64).to_u16())
+}
+
+/// Zero-allocation MAVLink wire frame writer targeting a caller-owned `mut [u8]` slice.
+@derive(Copy, Eq)
+pub struct SliceMavlinkWriter {
+    priv pos: u64
+}
+
+/// Create a new `SliceMavlinkWriter` positioned at offset `0`.
+@inline(always)
+pub fn SliceMavlinkWriter.new() -> SliceMavlinkWriter {
+    SliceMavlinkWriter { pos: 0u64 }
+}
+
+/// Total number of bytes written into the destination buffer so far.
+@inline(always)
+pub fn SliceMavlinkWriter.written_len(w: SliceMavlinkWriter) -> u64 {
+    w.pos
+}
+
+/// Reset the write cursor back to offset `0`.
+@inline(always)
+pub fn SliceMavlinkWriter.reset(mut w: SliceMavlinkWriter) {
+    w.pos = 0u64
+}
+
+/// Write a raw MAVLink v1 or v2 unsigned frame into `dst` starting at `w.pos`.
+///
+/// When `version == .V2` and `trim_v2_zeros == true`, trailing zero bytes in `payload`
+/// are trimmed per the MAVLink v2 wire spec (retaining at least 1 byte for non-empty payloads).
+/// Returns the number of bytes written for this frame.
+pub fn SliceMavlinkWriter.write_raw_frame(
+    mut w: SliceMavlinkWriter,
+    mut dst: [u8],
+    version: MavlinkVersion,
+    seq: u8,
+    system_id: u8,
+    component_id: u8,
+    msgid: u32,
+    payload: [u8],
+    crc_extra: u8,
+    compat_flags: u8,
+    trim_v2_zeros: bool,
+) -> u64 fails { MavlinkError } {
+    if payload.len() > MAX_PAYLOAD_LEN {
+        fail MavlinkError.PayloadTooLarge { max: MAX_PAYLOAD_LEN, actual: payload.len() }
+    }
+    let start: u64 = w.pos
+    match version {
+        .V1 => {
+            if msgid > 255u32 {
+                fail MavlinkError.InvalidVersionForMessage { msgid: msgid }
+            }
+            let plen: u64 = payload.len()
+            let frame_len: u64 = V1_HEADER_LEN + plen + CHECKSUM_LEN
+            if start + frame_len > dst.len() {
+                fail MavlinkError.BufferTooSmall { needed: start + frame_len, available: dst.len() }
+            }
+            dst[start] = MAVLINK_STX_V1
+            dst[start + 1u64] = plen.to_u8()
+            dst[start + 2u64] = seq
+            dst[start + 3u64] = system_id
+            dst[start + 4u64] = component_id
+            dst[start + 5u64] = msgid.to_u8()
+            let pay_start: u64 = start + V1_HEADER_LEN
+            let crc_off: u64 = pay_start + plen
+            if plen > 0u64 {
+                let _ = std.slice.copy_bytes(mut dst[pay_start..crc_off], payload[0u64..plen])
+            }
+            let crc: u16 = crc16_mcrf4xx_with_extra(dst[start + 1u64..crc_off], crc_extra)
+            std.bytes.store_u16_le_slice(mut dst, crc_off, crc)
+            w.pos = start + frame_len
+            frame_len
+        },
+        .V2 => {
+            if msgid > 0x00FF_FFFFu32 {
+                fail MavlinkError.InvalidVersionForMessage { msgid: msgid }
+            }
+            let plen: u64 = if trim_v2_zeros { v2_trimmed_payload_len(payload) } else { payload.len() }
+            let frame_len: u64 = V2_HEADER_LEN + plen + CHECKSUM_LEN
+            if start + frame_len > dst.len() {
+                fail MavlinkError.BufferTooSmall { needed: start + frame_len, available: dst.len() }
+            }
+            dst[start] = MAVLINK_STX_V2
+            dst[start + 1u64] = plen.to_u8()
+            dst[start + 2u64] = 0u8
+            dst[start + 3u64] = compat_flags
+            dst[start + 4u64] = seq
+            dst[start + 5u64] = system_id
+            dst[start + 6u64] = component_id
+            dst[start + 7u64] = (msgid & 0xFFu32).to_u8()
+            dst[start + 8u64] = ((msgid >> 8u32) & 0xFFu32).to_u8()
+            dst[start + 9u64] = ((msgid >> 16u32) & 0xFFu32).to_u8()
+            let pay_start: u64 = start + V2_HEADER_LEN
+            let crc_off: u64 = pay_start + plen
+            if plen > 0u64 {
+                let _ = std.slice.copy_bytes(mut dst[pay_start..crc_off], payload[0u64..plen])
+            }
+            let crc: u16 = crc16_mcrf4xx_with_extra(dst[start + 1u64..crc_off], crc_extra)
+            std.bytes.store_u16_le_slice(mut dst, crc_off, crc)
+            w.pos = start + frame_len
+            frame_len
+        },
+    }
+}
+
+/// Write a signed MAVLink v2 frame (`IFLAG_SIGNED = 0x01`) with a 13-byte SHA-256_48 signature trailer.
+///
+/// `secret_key` must be 32 bytes. `timestamp` is masked to 48 bits (10-microsecond ticks since
+/// 2015-01-01T00:00:00Z). Returns the number of bytes written for this frame.
+pub fn SliceMavlinkWriter.write_raw_frame_signed(
+    mut w: SliceMavlinkWriter,
+    mut dst: [u8],
+    seq: u8,
+    system_id: u8,
+    component_id: u8,
+    msgid: u32,
+    payload: [u8],
+    crc_extra: u8,
+    compat_flags: u8,
+    trim_v2_zeros: bool,
+    link_id: u8,
+    timestamp: u64,
+    secret_key: [u8],
+) -> u64 fails { MavlinkError } {
+    if secret_key.len() != SIGNATURE_KEY_LEN {
+        fail MavlinkError.InvalidKeyLength { len: secret_key.len() }
+    }
+    if payload.len() > MAX_PAYLOAD_LEN {
+        fail MavlinkError.PayloadTooLarge { max: MAX_PAYLOAD_LEN, actual: payload.len() }
+    }
+    if msgid > 0x00FF_FFFFu32 {
+        fail MavlinkError.InvalidVersionForMessage { msgid: msgid }
+    }
+    let start: u64 = w.pos
+    let plen: u64 = if trim_v2_zeros { v2_trimmed_payload_len(payload) } else { payload.len() }
+    let frame_len: u64 = V2_HEADER_LEN + plen + CHECKSUM_LEN + SIGNATURE_LEN
+    if start + frame_len > dst.len() {
+        fail MavlinkError.BufferTooSmall { needed: start + frame_len, available: dst.len() }
+    }
+    dst[start] = MAVLINK_STX_V2
+    dst[start + 1u64] = plen.to_u8()
+    dst[start + 2u64] = IFLAG_SIGNED
+    dst[start + 3u64] = compat_flags
+    dst[start + 4u64] = seq
+    dst[start + 5u64] = system_id
+    dst[start + 6u64] = component_id
+    dst[start + 7u64] = (msgid & 0xFFu32).to_u8()
+    dst[start + 8u64] = ((msgid >> 8u32) & 0xFFu32).to_u8()
+    dst[start + 9u64] = ((msgid >> 16u32) & 0xFFu32).to_u8()
+    let pay_start: u64 = start + V2_HEADER_LEN
+    let crc_off: u64 = pay_start + plen
+    if plen > 0u64 {
+        let _ = std.slice.copy_bytes(mut dst[pay_start..crc_off], payload[0u64..plen])
+    }
+    let crc: u16 = crc16_mcrf4xx_with_extra(dst[start + 1u64..crc_off], crc_extra)
+    std.bytes.store_u16_le_slice(mut dst, crc_off, crc)
+    let sig_off: u64 = crc_off + CHECKSUM_LEN
+    dst[sig_off] = link_id
+    store_u48_le(mut dst, sig_off + 1u64, timestamp)
+    let tag_off: u64 = sig_off + 7u64
+    let h: std.crypto.Sha256 = std.crypto.Sha256.new()
+    h.update(secret_key)
+    h.update(dst[start..tag_off])
+    let digest: [u8; 32] = h.finish()
+    dst[tag_off] = digest[0u64]
+    dst[tag_off + 1u64] = digest[1u64]
+    dst[tag_off + 2u64] = digest[2u64]
+    dst[tag_off + 3u64] = digest[3u64]
+    dst[tag_off + 4u64] = digest[4u64]
+    dst[tag_off + 5u64] = digest[5u64]
+    w.pos = start + frame_len
+    frame_len
+}
+
+/// Encode and frame a typed `CommonMessage` (V1 or V2 with automatic zero-truncation) into `dst`.
+pub fn SliceMavlinkWriter.write_common(
+    mut w: SliceMavlinkWriter,
+    mut dst: [u8],
+    version: MavlinkVersion,
+    seq: u8,
+    system_id: u8,
+    component_id: u8,
+    msg: CommonMessage,
+) -> u64 fails { MavlinkError } {
+    let payload_buf: [u8; 64] = [0u8; 64]
+    let plen: u64 = msg.encode_payload(version, mut payload_buf)?
+    w.write_raw_frame(
+        mut dst,
+        version,
+        seq,
+        system_id,
+        component_id,
+        msg.message_id(),
+        payload_buf[0u64..plen],
+        msg.crc_extra(),
+        0u8,
+        false,
+    )?
+}
+
+/// Encode, frame, and sign a typed `CommonMessage` as MAVLink v2 (`IFLAG_SIGNED = 0x01`) into `dst`.
+pub fn SliceMavlinkWriter.write_common_signed(
+    mut w: SliceMavlinkWriter,
+    mut dst: [u8],
+    seq: u8,
+    system_id: u8,
+    component_id: u8,
+    msg: CommonMessage,
+    link_id: u8,
+    timestamp: u64,
+    secret_key: [u8],
+) -> u64 fails { MavlinkError } {
+    let payload_buf: [u8; 64] = [0u8; 64]
+    let plen: u64 = msg.encode_payload(.V2, mut payload_buf)?
+    w.write_raw_frame_signed(
+        mut dst,
+        seq,
+        system_id,
+        component_id,
+        msg.message_id(),
+        payload_buf[0u64..plen],
+        msg.crc_extra(),
+        0u8,
+        false,
+        link_id,
+        timestamp,
+        secret_key,
+    )?
+}
+
+// ---------------------------------------------------------------------------
+// Growable MAVLink Wire Writer (`std.bytes.Bytes`)
+// ---------------------------------------------------------------------------
+
+/// Growable MAVLink v1 & v2 wire frame writer backed by `std.bytes.Bytes`.
+pub struct MavlinkWriter {
+    priv buf: std.bytes.Bytes
+}
+
+/// Create an empty growable `MavlinkWriter`.
+pub fn MavlinkWriter.new() -> MavlinkWriter {
+    MavlinkWriter { buf: std.bytes.Bytes.new() }
+}
+
+/// Create a growable `MavlinkWriter` with preallocated byte capacity.
+pub fn MavlinkWriter.with_capacity(cap: u64) -> MavlinkWriter {
+    MavlinkWriter { buf: std.bytes.Bytes.with_capacity(cap) }
+}
+
+/// Total number of bytes accumulated in the writer.
+@inline(always)
+pub fn MavlinkWriter.len(w: MavlinkWriter) -> u64 {
+    w.buf.len()
+}
+
+/// Return `true` iff no bytes have been written.
+@inline(always)
+pub fn MavlinkWriter.is_empty(w: MavlinkWriter) -> bool {
+    w.buf.is_empty()
+}
+
+/// Clear all accumulated bytes while keeping the underlying allocation.
+@inline(always)
+pub fn MavlinkWriter.clear(mut w: MavlinkWriter) {
+    w.buf.clear()
+}
+
+/// Borrow the accumulated wire bytes as a read-only slice.
+@inline(always)
+pub fn MavlinkWriter.as_bytes(w: MavlinkWriter) -> [u8] {
+    w.buf.view_of()
+}
+
+/// Consume the writer and return its underlying `std.bytes.Bytes` buffer.
+pub fn MavlinkWriter.into_bytes(move w: MavlinkWriter) -> std.bytes.Bytes {
+    w.buf
+}
+
+/// Consume the writer and return its accumulated bytes as a `Vec<u8>`.
+pub fn MavlinkWriter.into_vec(move w: MavlinkWriter) -> Vec<u8> {
+    w.buf.into_vec()
+}
+
+/// Append a raw unsigned MAVLink v1 or v2 frame to the growable buffer.
+pub fn MavlinkWriter.write_raw_frame(
+    mut w: MavlinkWriter,
+    version: MavlinkVersion,
+    seq: u8,
+    system_id: u8,
+    component_id: u8,
+    msgid: u32,
+    payload: [u8],
+    crc_extra: u8,
+    compat_flags: u8,
+    trim_v2_zeros: bool,
+) -> u64 fails { MavlinkError } {
+    let tmp: [u8; 280] = [0u8; 280]
+    let sw: SliceMavlinkWriter = SliceMavlinkWriter.new()
+    let n: u64 = sw.write_raw_frame(
+        mut tmp,
+        version,
+        seq,
+        system_id,
+        component_id,
+        msgid,
+        payload,
+        crc_extra,
+        compat_flags,
+        trim_v2_zeros,
+    )?
+    w.buf.push_bytes(tmp[0u64..n])
+    n
+}
+
+/// Append a raw signed MAVLink v2 frame (`IFLAG_SIGNED = 0x01`) to the growable buffer.
+pub fn MavlinkWriter.write_raw_frame_signed(
+    mut w: MavlinkWriter,
+    seq: u8,
+    system_id: u8,
+    component_id: u8,
+    msgid: u32,
+    payload: [u8],
+    crc_extra: u8,
+    compat_flags: u8,
+    trim_v2_zeros: bool,
+    link_id: u8,
+    timestamp: u64,
+    secret_key: [u8],
+) -> u64 fails { MavlinkError } {
+    let tmp: [u8; 280] = [0u8; 280]
+    let sw: SliceMavlinkWriter = SliceMavlinkWriter.new()
+    let n: u64 = sw.write_raw_frame_signed(
+        mut tmp,
+        seq,
+        system_id,
+        component_id,
+        msgid,
+        payload,
+        crc_extra,
+        compat_flags,
+        trim_v2_zeros,
+        link_id,
+        timestamp,
+        secret_key,
+    )?
+    w.buf.push_bytes(tmp[0u64..n])
+    n
+}
+
+/// Append a typed `CommonMessage` (V1 or V2) to the growable buffer.
+pub fn MavlinkWriter.write_common(
+    mut w: MavlinkWriter,
+    version: MavlinkVersion,
+    seq: u8,
+    system_id: u8,
+    component_id: u8,
+    msg: CommonMessage,
+) -> u64 fails { MavlinkError } {
+    let tmp: [u8; 280] = [0u8; 280]
+    let sw: SliceMavlinkWriter = SliceMavlinkWriter.new()
+    let n: u64 = sw.write_common(mut tmp, version, seq, system_id, component_id, msg)?
+    w.buf.push_bytes(tmp[0u64..n])
+    n
+}
+
+/// Append a signed MAVLink v2 typed `CommonMessage` to the growable buffer.
+pub fn MavlinkWriter.write_common_signed(
+    mut w: MavlinkWriter,
+    seq: u8,
+    system_id: u8,
+    component_id: u8,
+    msg: CommonMessage,
+    link_id: u8,
+    timestamp: u64,
+    secret_key: [u8],
+) -> u64 fails { MavlinkError } {
+    let tmp: [u8; 280] = [0u8; 280]
+    let sw: SliceMavlinkWriter = SliceMavlinkWriter.new()
+    let n: u64 = sw.write_common_signed(
+        mut tmp,
+        seq,
+        system_id,
+        component_id,
+        msg,
+        link_id,
+        timestamp,
+        secret_key,
+    )?
+    w.buf.push_bytes(tmp[0u64..n])
+    n
+}

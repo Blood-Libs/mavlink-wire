@@ -1,0 +1,134 @@
+# `mavlink_wire` — Pure Blood Zero-Alloc MAVLink v1 & v2 Wire Codec
+
+<!-- blood-libs:install:start -->
+> **Install (Blood `v0.0.26`):** `blood pkg add github:Blood-Libs/mavlink-wire@v0.1.0 --name mavlink_wire` · Pure Blood (`caps: []`, `0 unsafe`, native + freestanding `wasm32-unknown-unknown`).
+<!-- blood-libs:install:end -->
+
+Clean-room, zero-allocation **MAVLink v1 (`0xFE`) & v2 (`0xFD`)** UAV / drone telemetry & command
+binary wire protocol codec in pure **Blood `v0.0.26`**, interoperable byte-for-byte with
+`mavlink 0.21.1` (`mavlink/rust-mavlink`), PX4, ArduPilot, and MAVLink C v2 peers.
+
+Core capabilities:
+
+- **CRC-16/MCRF4XX (X.25) & `CRC_EXTRA` (`crc.blood`):**
+  - 256-entry reflected lookup table (`0x8408`, init `0xFFFF`, no final XOR; standard vector
+    `crc16_mcrf4xx("123456789") == 0x6F91`), 4× unrolled `crc16_mcrf4xx_update`,
+    `crc16_mcrf4xx_with_extra`, and `compute_crc_extra_signature`.
+- **MAVLink v1 & v2 Framing + SHA-256 Packet Signing (`frame.blood`):**
+  - Full v1 (`0xFE`, 6-byte header, 8-bit `msgid`) and v2 (`0xFD`, 10-byte header, 24-bit
+    `msgid`, `incompat_flags`, `compat_flags`) parsing into a cache-line-sized 48-byte
+    `@derive(Copy)` `MavlinkFrameView`.
+  - Complete **MAVLink v2 zero-truncation**: implicit zero-padding on decode and canonical
+    trailing-zero trimming (always retaining >= 1 byte for non-empty payloads) on encode.
+  - Complete **MAVLink v2 Packet Signing (`IFLAG_SIGNED = 0x01`)**: 13-byte trailer (`link_id`,
+    48-bit LE 10µs `timestamp`, 6-byte `SHA-256_48` tag) computed and constant-time verified
+    using `std.crypto.Sha256` with automatic stack zeroization and zero heap allocations.
+  - Zero-allocation `MavlinkFrameIter` in both **strict** mode (`MavlinkFrameIter.new`) and
+    **SIMD-accelerated resync** mode (`MavlinkFrameIter.new_resync`, using
+    `std.bytes.find_byte2` to recover over noisy radio links).
+- **19 Canonical `common` Dialect Messages (`common.blood`):**
+  - Exact official wire field reordering (`8B -> 4B -> 2B -> 1B`), MAVLink v2 `<extensions/>`
+    support, O(1) `crc_extra_common` / `payload_len_common` / `payload_base_len_common` lookups,
+    and zero-alloc typed decoders/encoders for:
+    `HEARTBEAT (0)`, `SYS_STATUS (1)`, `SYSTEM_TIME (2)`, `PING (4)`, `PARAM_REQUEST_READ (20)`,
+    `PARAM_VALUE (22)`, `GPS_RAW_INT (24)`, `RAW_IMU (27)`, `ATTITUDE (30)`,
+    `LOCAL_POSITION_NED (32)`, `GLOBAL_POSITION_INT (33)`, `SERVO_OUTPUT_RAW (36)`,
+    `MISSION_ITEM_INT (73)`, `VFR_HUD (74)`, `COMMAND_LONG (76)`, `COMMAND_ACK (77)`,
+    `HIGHRES_IMU (105)`, `BATTERY_STATUS (147)`, and `STATUSTEXT (253)`.
+- **Zero-Alloc & Growable Writers (`writer.blood`):**
+  - `SliceMavlinkWriter` writes directly into a caller-owned `mut [u8]` buffer with **0 heap
+    allocations**; `MavlinkWriter` appends into a growable `std.bytes.Bytes` buffer. Both
+    support V1, V2 zero-truncation, raw custom dialect frames, and MAVLink v2 SHA-256 signing.
+
+Design highlights:
+
+- **Pure & freestanding:** `caps: []`, `0 unsafe`, `0 extern service`, zero external
+  dependencies (`std` only), zero I/O — compiles identically to native LLVM, BIR VM, and
+  freestanding `wasm32-unknown-unknown` with **0 host imports**.
+- **Zero lint findings:** Passes `blood check`, `blood test --engine vm` (48 test suites
+  including `@budget(max_heap_allocs: 0)` proofs, `std.Tape` property tests, and zero-trap
+  fuzzing), and `blood lint` with `0 lint findings` and zero suppressions.
+
+## Installation
+
+Add `mavlink_wire` to your `package.blood`:
+
+```blood
+Package {
+    name: "my_uav_telemetry"
+    src: "."
+    deps: [
+        Dep { name: "mavlink_wire", git: "https://github.com/Blood-Libs/mavlink-wire", tag: "v0.1.0", caps: [] }
+    ]
+    caps: []
+}
+```
+
+## Quick Start
+
+### Zero-Alloc Stream Decode & Signature Verification (`0` Heap Allocs)
+
+```blood
+let it: mavlink_wire.MavlinkFrameIter = mavlink_wire.MavlinkFrameIter.new_resync(wire_bytes)
+loop {
+    let .Some(frame) = it.next_common()? else { break }
+    if frame.is_signed() {
+        frame.verify_signature(secret_key)?
+    }
+    match mavlink_wire.CommonMessage.decode_frame(frame)? {
+        .Heartbeat(hb) => { let _ = hb.system_status },
+        .Attitude(att) => { let _ = att.yaw },
+        .GlobalPositionInt(pos) => { let _ = pos.relative_alt },
+        .BatteryStatus(bat) => { let _ = bat.battery_remaining },
+        _ => {},
+    }
+}
+```
+
+### Zero-Alloc Encoding & MAVLink v2 Signing with `SliceMavlinkWriter`
+
+```blood
+let buf: [u8; 128] = [0u8; 128]
+let w: mavlink_wire.SliceMavlinkWriter = mavlink_wire.SliceMavlinkWriter.new()
+let hb: mavlink_wire.Heartbeat = mavlink_wire.Heartbeat {
+    custom_mode: 5u32,
+    mav_type: mavlink_wire.MAV_TYPE_QUADROTOR,
+    autopilot: mavlink_wire.MAV_AUTOPILOT_PX4,
+    base_mode: mavlink_wire.MAV_MODE_FLAG_SAFETY_ARMED | mavlink_wire.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED,
+    system_status: mavlink_wire.MAV_STATE_ACTIVE,
+    mavlink_version: 3u8,
+}
+let n: u64 = w.write_common_signed(mut buf, 1u8, 1u8, 1u8, .Heartbeat(hb), 0u8, timestamp_10us, secret_key)?
+```
+
+## Parity & Coverage vs Upstream (`mavlink 0.21.1` / MAVLink v1 & v2 Spec)
+
+| Feature / Area | `mavlink_wire` `v0.1.0` | Upstream `mavlink 0.21.1` | Notes |
+|---|---|---|---|
+| MAVLink v1 (`0xFE`) & v2 (`0xFD`) Framing | Complete (`0` alloc 48B `MavlinkFrameView`) | Complete (`FrameDecoder`, `MavlinkReader`) | Byte-for-byte parity on upstream wire vectors |
+| CRC-16/MCRF4XX + `CRC_EXTRA` | 256-entry table + 4× unrolled loop | `crc-any` crate (`CRCu16::crc16mcrf4cc`) | Exact check vector `"123456789" == 0x6F91` |
+| MAVLink v2 Zero-Truncation | Complete (encode trim >= 1B, decode zero-pad) | Complete (`remove_trailing_zeroes`, zero-pad) | Verified on all-zero and mid-field truncated payloads |
+| MAVLink v2 Packet Signing (`IFLAG_SIGNED`) | Pure `no_std` / `caps: []` via `std.crypto.Sha256` | Requires `std` + `sha2` + `zeroize` + `SystemTime` | `mavlink_wire` works freestanding on WASM32 with `0` heap allocs |
+| Stream Resynchronization | SIMD `std.bytes.find_byte2` (`new_resync`) | `memchr2` (`std`) / linear scan (`embedded`) | Recovers past noise, fake STX, bad CRC, unknown flags |
+| `common` Dialect Messages + v2 Extensions | 19 core UAV/PX4/ArduPilot messages + raw custom API | Full XML codegen (`mavlink-bindgen`) | All 19 messages include v2 `<extensions/>` and exact `CRC_EXTRA` |
+| `IFLAG_SYSID32` (32-bit system ID proposal) | Rejected via `UnsupportedIncompatFlags` | Supported (`IFLAG_SYSID32 = 0x02`) | Standard 8-bit `system_id` wire spec in `v0.1.0` |
+| Zero-Alloc Proof (`@budget(max_heap_allocs: 0)`) | Proven for CRC, iterators, decode, signing, writer | Stack-buffered in `embedded` mode | Zero heap allocations on entire frame stream |
+| TCP / UDP / Serial / Tokio Transports | Out of scope (pure wire codec `caps: []`) | Included behind `std`/`transport-*`/`tokio` | Transport I/O decoupled from pure wire layer |
+
+## Known Limitations
+
+- `mavlink_wire` `v0.1.0` implements the pure binary wire codec (`caps: []`); UDP/TCP/serial
+  socket transports, signing anti-replay stream timestamp tables (`SystemTime`), and dialect
+  XML code generation are intentionally outside the pure wire scope.
+- Built-in typed structs cover the 19 core `common` telemetry and command messages; any other
+  `common`, `ardupilotmega`, or vendor message ID (including 24-bit IDs `> 255` in MAVLink v2)
+  can be parsed, CRC-verified, signed, and encoded via `MavlinkFrameView.parse_and_verify`,
+  `MavlinkFrameIter.next_with_crc`, and `SliceMavlinkWriter.write_raw_frame` /
+  `write_raw_frame_signed`.
+- Experimental `IFLAG_SYSID32` (`0x02`) 32-bit system IDs are rejected with
+  `MavlinkError.UnsupportedIncompatFlags` in `v0.1.0`.
+
+## Credits & License
+
+Licensed under the **Apache License, Version 2.0** (see [`LICENSE`](LICENSE)).
+Upstream attribution and MAVLink specification references are documented in [`NOTICE.md`](NOTICE.md).

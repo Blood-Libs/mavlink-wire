@@ -1,0 +1,1778 @@
+/// Canonical MAVLink `common` dialect (19 core UAV/PX4/ArduPilot messages).
+///
+/// Wire layouts follow the official MAVLink field reordering specification
+/// (base fields stably sorted by primitive alignment `8B -> 4B -> 2B -> 1B`,
+/// followed by MAVLink v2 extension fields in XML declaration order), with exact
+/// official `CRC_EXTRA` bytes matching `common.xml` / `minimal.xml` (`mavlink 0.21.1`).
+namespace mavlink_wire
+
+// ---------------------------------------------------------------------------
+// Message IDs
+// ---------------------------------------------------------------------------
+
+pub const MSG_HEARTBEAT: u32 = 0u32
+pub const MSG_SYS_STATUS: u32 = 1u32
+pub const MSG_SYSTEM_TIME: u32 = 2u32
+pub const MSG_PING: u32 = 4u32
+pub const MSG_PARAM_REQUEST_READ: u32 = 20u32
+pub const MSG_PARAM_VALUE: u32 = 22u32
+pub const MSG_GPS_RAW_INT: u32 = 24u32
+pub const MSG_RAW_IMU: u32 = 27u32
+pub const MSG_ATTITUDE: u32 = 30u32
+pub const MSG_LOCAL_POSITION_NED: u32 = 32u32
+pub const MSG_GLOBAL_POSITION_INT: u32 = 33u32
+pub const MSG_SERVO_OUTPUT_RAW: u32 = 36u32
+pub const MSG_MISSION_ITEM_INT: u32 = 73u32
+pub const MSG_VFR_HUD: u32 = 74u32
+pub const MSG_COMMAND_LONG: u32 = 76u32
+pub const MSG_COMMAND_ACK: u32 = 77u32
+pub const MSG_HIGHRES_IMU: u32 = 105u32
+pub const MSG_BATTERY_STATUS: u32 = 147u32
+pub const MSG_STATUSTEXT: u32 = 253u32
+
+// ---------------------------------------------------------------------------
+// Official CRC_EXTRA Seeds (common.xml / minimal.xml)
+// ---------------------------------------------------------------------------
+
+pub const CRC_EXTRA_HEARTBEAT: u8 = 50u8
+pub const CRC_EXTRA_SYS_STATUS: u8 = 124u8
+pub const CRC_EXTRA_SYSTEM_TIME: u8 = 137u8
+pub const CRC_EXTRA_PING: u8 = 237u8
+pub const CRC_EXTRA_PARAM_REQUEST_READ: u8 = 214u8
+pub const CRC_EXTRA_PARAM_VALUE: u8 = 220u8
+pub const CRC_EXTRA_GPS_RAW_INT: u8 = 24u8
+pub const CRC_EXTRA_RAW_IMU: u8 = 144u8
+pub const CRC_EXTRA_ATTITUDE: u8 = 39u8
+pub const CRC_EXTRA_LOCAL_POSITION_NED: u8 = 185u8
+pub const CRC_EXTRA_GLOBAL_POSITION_INT: u8 = 104u8
+pub const CRC_EXTRA_SERVO_OUTPUT_RAW: u8 = 222u8
+pub const CRC_EXTRA_MISSION_ITEM_INT: u8 = 38u8
+pub const CRC_EXTRA_VFR_HUD: u8 = 20u8
+pub const CRC_EXTRA_COMMAND_LONG: u8 = 152u8
+pub const CRC_EXTRA_COMMAND_ACK: u8 = 143u8
+pub const CRC_EXTRA_HIGHRES_IMU: u8 = 93u8
+pub const CRC_EXTRA_BATTERY_STATUS: u8 = 154u8
+pub const CRC_EXTRA_STATUSTEXT: u8 = 83u8
+
+// ---------------------------------------------------------------------------
+// Canonical Payload Lengths (V1 Base Length & V2 Total Length With Extensions)
+// ---------------------------------------------------------------------------
+
+pub const BASE_LEN_HEARTBEAT: u64 = 9u64
+pub const TOTAL_LEN_HEARTBEAT: u64 = 9u64
+
+pub const BASE_LEN_SYS_STATUS: u64 = 31u64
+pub const TOTAL_LEN_SYS_STATUS: u64 = 43u64
+
+pub const BASE_LEN_SYSTEM_TIME: u64 = 12u64
+pub const TOTAL_LEN_SYSTEM_TIME: u64 = 12u64
+
+pub const BASE_LEN_PING: u64 = 14u64
+pub const TOTAL_LEN_PING: u64 = 14u64
+
+pub const BASE_LEN_PARAM_REQUEST_READ: u64 = 20u64
+pub const TOTAL_LEN_PARAM_REQUEST_READ: u64 = 20u64
+
+pub const BASE_LEN_PARAM_VALUE: u64 = 25u64
+pub const TOTAL_LEN_PARAM_VALUE: u64 = 25u64
+
+pub const BASE_LEN_GPS_RAW_INT: u64 = 30u64
+pub const TOTAL_LEN_GPS_RAW_INT: u64 = 52u64
+
+pub const BASE_LEN_RAW_IMU: u64 = 26u64
+pub const TOTAL_LEN_RAW_IMU: u64 = 29u64
+
+pub const BASE_LEN_ATTITUDE: u64 = 28u64
+pub const TOTAL_LEN_ATTITUDE: u64 = 28u64
+
+pub const BASE_LEN_LOCAL_POSITION_NED: u64 = 28u64
+pub const TOTAL_LEN_LOCAL_POSITION_NED: u64 = 28u64
+
+pub const BASE_LEN_GLOBAL_POSITION_INT: u64 = 28u64
+pub const TOTAL_LEN_GLOBAL_POSITION_INT: u64 = 28u64
+
+pub const BASE_LEN_SERVO_OUTPUT_RAW: u64 = 21u64
+pub const TOTAL_LEN_SERVO_OUTPUT_RAW: u64 = 37u64
+
+pub const BASE_LEN_MISSION_ITEM_INT: u64 = 37u64
+pub const TOTAL_LEN_MISSION_ITEM_INT: u64 = 38u64
+
+pub const BASE_LEN_VFR_HUD: u64 = 20u64
+pub const TOTAL_LEN_VFR_HUD: u64 = 20u64
+
+pub const BASE_LEN_COMMAND_LONG: u64 = 33u64
+pub const TOTAL_LEN_COMMAND_LONG: u64 = 33u64
+
+pub const BASE_LEN_COMMAND_ACK: u64 = 3u64
+pub const TOTAL_LEN_COMMAND_ACK: u64 = 10u64
+
+pub const BASE_LEN_HIGHRES_IMU: u64 = 62u64
+pub const TOTAL_LEN_HIGHRES_IMU: u64 = 63u64
+
+pub const BASE_LEN_BATTERY_STATUS: u64 = 36u64
+pub const TOTAL_LEN_BATTERY_STATUS: u64 = 54u64
+
+pub const BASE_LEN_STATUSTEXT: u64 = 51u64
+pub const TOTAL_LEN_STATUSTEXT: u64 = 54u64
+
+// ---------------------------------------------------------------------------
+// Key MAVLink Common Enum Constants
+// ---------------------------------------------------------------------------
+
+pub const MAV_TYPE_GENERIC: u8 = 0u8
+pub const MAV_TYPE_FIXED_WING: u8 = 1u8
+pub const MAV_TYPE_QUADROTOR: u8 = 2u8
+pub const MAV_TYPE_GCS: u8 = 6u8
+pub const MAV_TYPE_HEXAROTOR: u8 = 13u8
+pub const MAV_TYPE_OCTOROTOR: u8 = 14u8
+pub const MAV_TYPE_VTOL_TILTROTOR: u8 = 22u8
+
+pub const MAV_AUTOPILOT_GENERIC: u8 = 0u8
+pub const MAV_AUTOPILOT_ARDUPILOTMEGA: u8 = 3u8
+pub const MAV_AUTOPILOT_INVALID: u8 = 8u8
+pub const MAV_AUTOPILOT_PX4: u8 = 12u8
+
+pub const MAV_MODE_FLAG_CUSTOM_MODE_ENABLED: u8 = 1u8
+pub const MAV_MODE_FLAG_TEST_ENABLED: u8 = 2u8
+pub const MAV_MODE_FLAG_AUTO_ENABLED: u8 = 4u8
+pub const MAV_MODE_FLAG_GUIDED_ENABLED: u8 = 8u8
+pub const MAV_MODE_FLAG_STABILIZE_ENABLED: u8 = 16u8
+pub const MAV_MODE_FLAG_HIL_ENABLED: u8 = 32u8
+pub const MAV_MODE_FLAG_MANUAL_INPUT_ENABLED: u8 = 64u8
+pub const MAV_MODE_FLAG_SAFETY_ARMED: u8 = 128u8
+
+pub const MAV_STATE_UNINIT: u8 = 0u8
+pub const MAV_STATE_BOOT: u8 = 1u8
+pub const MAV_STATE_CALIBRATING: u8 = 2u8
+pub const MAV_STATE_STANDBY: u8 = 3u8
+pub const MAV_STATE_ACTIVE: u8 = 4u8
+pub const MAV_STATE_CRITICAL: u8 = 5u8
+pub const MAV_STATE_EMERGENCY: u8 = 6u8
+
+pub const MAV_PARAM_TYPE_UINT8: u8 = 1u8
+pub const MAV_PARAM_TYPE_INT8: u8 = 2u8
+pub const MAV_PARAM_TYPE_UINT16: u8 = 3u8
+pub const MAV_PARAM_TYPE_INT16: u8 = 4u8
+pub const MAV_PARAM_TYPE_UINT32: u8 = 5u8
+pub const MAV_PARAM_TYPE_INT32: u8 = 6u8
+pub const MAV_PARAM_TYPE_REAL32: u8 = 9u8
+
+pub const GPS_FIX_TYPE_NO_GPS: u8 = 0u8
+pub const GPS_FIX_TYPE_NO_FIX: u8 = 1u8
+pub const GPS_FIX_TYPE_2D_FIX: u8 = 2u8
+pub const GPS_FIX_TYPE_3D_FIX: u8 = 3u8
+pub const GPS_FIX_TYPE_DGPS: u8 = 4u8
+pub const GPS_FIX_TYPE_RTK_FLOAT: u8 = 5u8
+pub const GPS_FIX_TYPE_RTK_FIXED: u8 = 6u8
+
+pub const MAV_CMD_NAV_WAYPOINT: u16 = 16u16
+pub const MAV_CMD_NAV_LOITER_UNLIM: u16 = 17u16
+pub const MAV_CMD_NAV_RETURN_TO_LAUNCH: u16 = 20u16
+pub const MAV_CMD_NAV_LAND: u16 = 21u16
+pub const MAV_CMD_NAV_TAKEOFF: u16 = 22u16
+pub const MAV_CMD_DO_SET_MODE: u16 = 176u16
+pub const MAV_CMD_COMPONENT_ARM_DISARM: u16 = 400u16
+pub const MAV_CMD_SET_MESSAGE_INTERVAL: u16 = 511u16
+
+pub const MAV_FRAME_GLOBAL: u8 = 0u8
+pub const MAV_FRAME_LOCAL_NED: u8 = 1u8
+pub const MAV_FRAME_GLOBAL_RELATIVE_ALT: u8 = 3u8
+pub const MAV_FRAME_GLOBAL_INT: u8 = 5u8
+pub const MAV_FRAME_GLOBAL_RELATIVE_ALT_INT: u8 = 6u8
+
+pub const MAV_RESULT_ACCEPTED: u8 = 0u8
+pub const MAV_RESULT_TEMPORARILY_REJECTED: u8 = 1u8
+pub const MAV_RESULT_DENIED: u8 = 2u8
+pub const MAV_RESULT_UNSUPPORTED: u8 = 3u8
+pub const MAV_RESULT_FAILED: u8 = 4u8
+pub const MAV_RESULT_IN_PROGRESS: u8 = 5u8
+
+pub const MAV_SEVERITY_EMERGENCY: u8 = 0u8
+pub const MAV_SEVERITY_ALERT: u8 = 1u8
+pub const MAV_SEVERITY_CRITICAL: u8 = 2u8
+pub const MAV_SEVERITY_ERROR: u8 = 3u8
+pub const MAV_SEVERITY_WARNING: u8 = 4u8
+pub const MAV_SEVERITY_NOTICE: u8 = 5u8
+pub const MAV_SEVERITY_INFO: u8 = 6u8
+pub const MAV_SEVERITY_DEBUG: u8 = 7u8
+
+// ---------------------------------------------------------------------------
+// O(1) Dialect Metadata Lookups
+// ---------------------------------------------------------------------------
+
+/// Look up the official `CRC_EXTRA` byte for a built-in `common` dialect message ID.
+@inline(always)
+pub fn crc_extra_common(msgid: u32) -> Option<u8> {
+    match msgid {
+        0u32 => .Some(CRC_EXTRA_HEARTBEAT),
+        1u32 => .Some(CRC_EXTRA_SYS_STATUS),
+        2u32 => .Some(CRC_EXTRA_SYSTEM_TIME),
+        4u32 => .Some(CRC_EXTRA_PING),
+        20u32 => .Some(CRC_EXTRA_PARAM_REQUEST_READ),
+        22u32 => .Some(CRC_EXTRA_PARAM_VALUE),
+        24u32 => .Some(CRC_EXTRA_GPS_RAW_INT),
+        27u32 => .Some(CRC_EXTRA_RAW_IMU),
+        30u32 => .Some(CRC_EXTRA_ATTITUDE),
+        32u32 => .Some(CRC_EXTRA_LOCAL_POSITION_NED),
+        33u32 => .Some(CRC_EXTRA_GLOBAL_POSITION_INT),
+        36u32 => .Some(CRC_EXTRA_SERVO_OUTPUT_RAW),
+        73u32 => .Some(CRC_EXTRA_MISSION_ITEM_INT),
+        74u32 => .Some(CRC_EXTRA_VFR_HUD),
+        76u32 => .Some(CRC_EXTRA_COMMAND_LONG),
+        77u32 => .Some(CRC_EXTRA_COMMAND_ACK),
+        105u32 => .Some(CRC_EXTRA_HIGHRES_IMU),
+        147u32 => .Some(CRC_EXTRA_BATTERY_STATUS),
+        253u32 => .Some(CRC_EXTRA_STATUSTEXT),
+        _ => .None,
+    }
+}
+
+/// Look up the full canonical MAVLink v2 payload length (including extensions) for a `common` message ID.
+@inline(always)
+pub fn payload_len_common(msgid: u32) -> Option<u64> {
+    match msgid {
+        0u32 => .Some(TOTAL_LEN_HEARTBEAT),
+        1u32 => .Some(TOTAL_LEN_SYS_STATUS),
+        2u32 => .Some(TOTAL_LEN_SYSTEM_TIME),
+        4u32 => .Some(TOTAL_LEN_PING),
+        20u32 => .Some(TOTAL_LEN_PARAM_REQUEST_READ),
+        22u32 => .Some(TOTAL_LEN_PARAM_VALUE),
+        24u32 => .Some(TOTAL_LEN_GPS_RAW_INT),
+        27u32 => .Some(TOTAL_LEN_RAW_IMU),
+        30u32 => .Some(TOTAL_LEN_ATTITUDE),
+        32u32 => .Some(TOTAL_LEN_LOCAL_POSITION_NED),
+        33u32 => .Some(TOTAL_LEN_GLOBAL_POSITION_INT),
+        36u32 => .Some(TOTAL_LEN_SERVO_OUTPUT_RAW),
+        73u32 => .Some(TOTAL_LEN_MISSION_ITEM_INT),
+        74u32 => .Some(TOTAL_LEN_VFR_HUD),
+        76u32 => .Some(TOTAL_LEN_COMMAND_LONG),
+        77u32 => .Some(TOTAL_LEN_COMMAND_ACK),
+        105u32 => .Some(TOTAL_LEN_HIGHRES_IMU),
+        147u32 => .Some(TOTAL_LEN_BATTERY_STATUS),
+        253u32 => .Some(TOTAL_LEN_STATUSTEXT),
+        _ => .None,
+    }
+}
+
+/// Look up the MAVLink v1 base payload length (without v2 extensions) for a `common` message ID.
+@inline(always)
+pub fn payload_base_len_common(msgid: u32) -> Option<u64> {
+    match msgid {
+        0u32 => .Some(BASE_LEN_HEARTBEAT),
+        1u32 => .Some(BASE_LEN_SYS_STATUS),
+        2u32 => .Some(BASE_LEN_SYSTEM_TIME),
+        4u32 => .Some(BASE_LEN_PING),
+        20u32 => .Some(BASE_LEN_PARAM_REQUEST_READ),
+        22u32 => .Some(BASE_LEN_PARAM_VALUE),
+        24u32 => .Some(BASE_LEN_GPS_RAW_INT),
+        27u32 => .Some(BASE_LEN_RAW_IMU),
+        30u32 => .Some(BASE_LEN_ATTITUDE),
+        32u32 => .Some(BASE_LEN_LOCAL_POSITION_NED),
+        33u32 => .Some(BASE_LEN_GLOBAL_POSITION_INT),
+        36u32 => .Some(BASE_LEN_SERVO_OUTPUT_RAW),
+        73u32 => .Some(BASE_LEN_MISSION_ITEM_INT),
+        74u32 => .Some(BASE_LEN_VFR_HUD),
+        76u32 => .Some(BASE_LEN_COMMAND_LONG),
+        77u32 => .Some(BASE_LEN_COMMAND_ACK),
+        105u32 => .Some(BASE_LEN_HIGHRES_IMU),
+        147u32 => .Some(BASE_LEN_BATTERY_STATUS),
+        253u32 => .Some(BASE_LEN_STATUSTEXT),
+        _ => .None,
+    }
+}
+
+/// Look up the canonical uppercase MAVLink message name for a built-in `common` message ID.
+pub fn message_name_common(msgid: u32) -> Option<str> {
+    match msgid {
+        0u32 => .Some("HEARTBEAT"),
+        1u32 => .Some("SYS_STATUS"),
+        2u32 => .Some("SYSTEM_TIME"),
+        4u32 => .Some("PING"),
+        20u32 => .Some("PARAM_REQUEST_READ"),
+        22u32 => .Some("PARAM_VALUE"),
+        24u32 => .Some("GPS_RAW_INT"),
+        27u32 => .Some("RAW_IMU"),
+        30u32 => .Some("ATTITUDE"),
+        32u32 => .Some("LOCAL_POSITION_NED"),
+        33u32 => .Some("GLOBAL_POSITION_INT"),
+        36u32 => .Some("SERVO_OUTPUT_RAW"),
+        73u32 => .Some("MISSION_ITEM_INT"),
+        74u32 => .Some("VFR_HUD"),
+        76u32 => .Some("COMMAND_LONG"),
+        77u32 => .Some("COMMAND_ACK"),
+        105u32 => .Some("HIGHRES_IMU"),
+        147u32 => .Some("BATTERY_STATUS"),
+        253u32 => .Some("STATUSTEXT"),
+        _ => .None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Zero-Alloc Fixed Char Array & Primitive LE Helpers
+// ---------------------------------------------------------------------------
+
+/// Return the length up to the first NUL (`0x00`) byte in a fixed MAVLink `char[N]` array.
+@inline(always)
+pub fn cstr_len(bytes: [u8]) -> u64 {
+    std.bytes.find_byte(bytes, 0u64, bytes.len(), 0u8)
+}
+
+/// Return the subslice up to the first NUL (`0x00`) byte in a fixed MAVLink `char[N]` array.
+@inline(always)
+pub fn cstr_slice(bytes: [u8]) -> [u8] {
+    bytes[0u64..cstr_len(bytes)]
+}
+
+@inline(always)
+priv fn load_f32_le(b: [u8], at: u64) -> f32 {
+    std.f32.from_bits(std.bytes.load_u32_le(b, at))
+}
+
+@inline(always)
+priv fn store_f32_le(mut out: [u8], at: u64, v: f32) {
+    std.bytes.store_u32_le_slice(mut out, at, v.to_bits())
+}
+
+@inline(always)
+priv fn store_i16_le(mut out: [u8], at: u64, v: i16) {
+    std.bytes.store_u16_le_slice(mut out, at, v.to_u16())
+}
+
+@inline(always)
+priv fn store_i32_le(mut out: [u8], at: u64, v: i32) {
+    std.bytes.store_u32_le_slice(mut out, at, v.to_u32())
+}
+
+@inline(always)
+priv fn copy_fixed16(b: [u8], at: u64) -> [u8; 16] {
+    let out: [u8; 16] = [0u8; 16]
+    let _ = std.slice.copy_bytes(mut out, b[at..at + 16u64])
+    out
+}
+
+@inline(always)
+priv fn copy_fixed50(b: [u8], at: u64) -> [u8; 50] {
+    let out: [u8; 50] = [0u8; 50]
+    let _ = std.slice.copy_bytes(mut out, b[at..at + 50u64])
+    out
+}
+
+@inline(always)
+priv fn check_out_len(out: [u8], needed: u64) -> () fails { MavlinkError } {
+    if out.len() < needed {
+        fail MavlinkError.BufferTooSmall { needed: needed, available: out.len() }
+    }
+    ()
+}
+
+// ---------------------------------------------------------------------------
+// 1. HEARTBEAT (ID 0, CRC_EXTRA 50, base=9, total=9)
+// ---------------------------------------------------------------------------
+
+/// `HEARTBEAT` (ID 0): announces system presence, vehicle type, autopilot, mode flags, and state.
+@derive(Copy, Eq)
+pub struct Heartbeat {
+    pub custom_mode: u32
+    pub mav_type: u8
+    pub autopilot: u8
+    pub base_mode: u8
+    pub system_status: u8
+    pub mavlink_version: u8
+}
+
+@inline(always)
+priv fn decode_heartbeat_full(b: [u8]) -> Heartbeat {
+    Heartbeat {
+        custom_mode: std.bytes.load_u32_le(b, 0u64),
+        mav_type: b[4u64],
+        autopilot: b[5u64],
+        base_mode: b[6u64],
+        system_status: b[7u64],
+        mavlink_version: b[8u64],
+    }
+}
+
+/// Decode `HEARTBEAT` (ID 0) from a wire payload, zero-padding any v2-truncated trailing bytes.
+pub fn Heartbeat.decode(payload: [u8]) -> Heartbeat {
+    if payload.len() >= TOTAL_LEN_HEARTBEAT {
+        return decode_heartbeat_full(payload)
+    }
+    let buf: [u8; 9] = [0u8; 9]
+    let _ = std.slice.copy_bytes(mut buf[0u64..payload.len()], payload)
+    decode_heartbeat_full(buf)
+}
+
+/// Encode `HEARTBEAT` payload into `out`, applying MAVLink v2 zero-truncation when `version == .V2`.
+pub fn Heartbeat.encode_payload(m: Heartbeat, version: MavlinkVersion, mut out: [u8]) -> u64 fails { MavlinkError } {
+    check_out_len(out, TOTAL_LEN_HEARTBEAT)?
+    std.bytes.store_u32_le_slice(mut out, 0u64, m.custom_mode)
+    out[4u64] = m.mav_type
+    out[5u64] = m.autopilot
+    out[6u64] = m.base_mode
+    out[7u64] = m.system_status
+    out[8u64] = m.mavlink_version
+    match version {
+        .V1 => BASE_LEN_HEARTBEAT,
+        .V2 => v2_trimmed_payload_len(out[0u64..TOTAL_LEN_HEARTBEAT]),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 2. SYS_STATUS (ID 1, CRC_EXTRA 124, base=31, total=43)
+// ---------------------------------------------------------------------------
+
+/// `SYS_STATUS` (ID 1): general system sensor bitmasks, CPU load, battery, and comm errors.
+@derive(Copy, Eq)
+pub struct SysStatus {
+    pub onboard_control_sensors_present: u32
+    pub onboard_control_sensors_enabled: u32
+    pub onboard_control_sensors_health: u32
+    pub load: u16
+    pub voltage_battery: u16
+    pub current_battery: i16
+    pub drop_rate_comm: u16
+    pub errors_comm: u16
+    pub errors_count1: u16
+    pub errors_count2: u16
+    pub errors_count3: u16
+    pub errors_count4: u16
+    pub battery_remaining: i8
+    /// MAVLink v2 extension field (offset 31..35).
+    pub onboard_control_sensors_present_extended: u32
+    /// MAVLink v2 extension field (offset 35..39).
+    pub onboard_control_sensors_enabled_extended: u32
+    /// MAVLink v2 extension field (offset 39..43).
+    pub onboard_control_sensors_health_extended: u32
+}
+
+@inline(always)
+priv fn decode_sys_status_full(b: [u8]) -> SysStatus {
+    SysStatus {
+        onboard_control_sensors_present: std.bytes.load_u32_le(b, 0u64),
+        onboard_control_sensors_enabled: std.bytes.load_u32_le(b, 4u64),
+        onboard_control_sensors_health: std.bytes.load_u32_le(b, 8u64),
+        load: std.bytes.load_u16_le(b, 12u64),
+        voltage_battery: std.bytes.load_u16_le(b, 14u64),
+        current_battery: std.bytes.load_i16_le(b, 16u64),
+        drop_rate_comm: std.bytes.load_u16_le(b, 18u64),
+        errors_comm: std.bytes.load_u16_le(b, 20u64),
+        errors_count1: std.bytes.load_u16_le(b, 22u64),
+        errors_count2: std.bytes.load_u16_le(b, 24u64),
+        errors_count3: std.bytes.load_u16_le(b, 26u64),
+        errors_count4: std.bytes.load_u16_le(b, 28u64),
+        battery_remaining: b[30u64].to_i8(),
+        onboard_control_sensors_present_extended: std.bytes.load_u32_le(b, 31u64),
+        onboard_control_sensors_enabled_extended: std.bytes.load_u32_le(b, 35u64),
+        onboard_control_sensors_health_extended: std.bytes.load_u32_le(b, 39u64),
+    }
+}
+
+/// Decode `SYS_STATUS` (ID 1) from a wire payload (handles v1 base-only and v2 zero-truncation).
+pub fn SysStatus.decode(payload: [u8]) -> SysStatus {
+    if payload.len() >= TOTAL_LEN_SYS_STATUS {
+        return decode_sys_status_full(payload)
+    }
+    let buf: [u8; 43] = [0u8; 43]
+    let _ = std.slice.copy_bytes(mut buf[0u64..payload.len()], payload)
+    decode_sys_status_full(buf)
+}
+
+/// Encode `SYS_STATUS` payload into `out` (V1 omits extensions; V2 includes extensions with zero-truncation).
+pub fn SysStatus.encode_payload(m: SysStatus, version: MavlinkVersion, mut out: [u8]) -> u64 fails { MavlinkError } {
+    let req: u64 = match version { .V1 => BASE_LEN_SYS_STATUS, .V2 => TOTAL_LEN_SYS_STATUS }
+    check_out_len(out, req)?
+    std.bytes.store_u32_le_slice(mut out, 0u64, m.onboard_control_sensors_present)
+    std.bytes.store_u32_le_slice(mut out, 4u64, m.onboard_control_sensors_enabled)
+    std.bytes.store_u32_le_slice(mut out, 8u64, m.onboard_control_sensors_health)
+    std.bytes.store_u16_le_slice(mut out, 12u64, m.load)
+    std.bytes.store_u16_le_slice(mut out, 14u64, m.voltage_battery)
+    store_i16_le(mut out, 16u64, m.current_battery)
+    std.bytes.store_u16_le_slice(mut out, 18u64, m.drop_rate_comm)
+    std.bytes.store_u16_le_slice(mut out, 20u64, m.errors_comm)
+    std.bytes.store_u16_le_slice(mut out, 22u64, m.errors_count1)
+    std.bytes.store_u16_le_slice(mut out, 24u64, m.errors_count2)
+    std.bytes.store_u16_le_slice(mut out, 26u64, m.errors_count3)
+    std.bytes.store_u16_le_slice(mut out, 28u64, m.errors_count4)
+    out[30u64] = m.battery_remaining.to_u8()
+    match version {
+        .V1 => BASE_LEN_SYS_STATUS,
+        .V2 => {
+            std.bytes.store_u32_le_slice(mut out, 31u64, m.onboard_control_sensors_present_extended)
+            std.bytes.store_u32_le_slice(mut out, 35u64, m.onboard_control_sensors_enabled_extended)
+            std.bytes.store_u32_le_slice(mut out, 39u64, m.onboard_control_sensors_health_extended)
+            v2_trimmed_payload_len(out[0u64..TOTAL_LEN_SYS_STATUS])
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3. SYSTEM_TIME (ID 2, CRC_EXTRA 137, base=12, total=12)
+// ---------------------------------------------------------------------------
+
+/// `SYSTEM_TIME` (ID 2): Unix master clock microseconds and boot time in milliseconds.
+@derive(Copy, Eq)
+pub struct SystemTime {
+    pub time_unix_usec: u64
+    pub time_boot_ms: u32
+}
+
+@inline(always)
+priv fn decode_system_time_full(b: [u8]) -> SystemTime {
+    SystemTime {
+        time_unix_usec: std.bytes.load_u64_le(b, 0u64),
+        time_boot_ms: std.bytes.load_u32_le(b, 8u64),
+    }
+}
+
+/// Decode `SYSTEM_TIME` (ID 2) from a wire payload.
+pub fn SystemTime.decode(payload: [u8]) -> SystemTime {
+    if payload.len() >= TOTAL_LEN_SYSTEM_TIME {
+        return decode_system_time_full(payload)
+    }
+    let buf: [u8; 12] = [0u8; 12]
+    let _ = std.slice.copy_bytes(mut buf[0u64..payload.len()], payload)
+    decode_system_time_full(buf)
+}
+
+/// Encode `SYSTEM_TIME` payload into `out`.
+pub fn SystemTime.encode_payload(m: SystemTime, version: MavlinkVersion, mut out: [u8]) -> u64 fails { MavlinkError } {
+    check_out_len(out, TOTAL_LEN_SYSTEM_TIME)?
+    std.bytes.store_u64_le_slice(mut out, 0u64, m.time_unix_usec)
+    std.bytes.store_u32_le_slice(mut out, 8u64, m.time_boot_ms)
+    match version {
+        .V1 => BASE_LEN_SYSTEM_TIME,
+        .V2 => v2_trimmed_payload_len(out[0u64..TOTAL_LEN_SYSTEM_TIME]),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 4. PING (ID 4, CRC_EXTRA 237, base=14, total=14)
+// ---------------------------------------------------------------------------
+
+/// `PING` (ID 4): link latency probe/echo packet.
+@derive(Copy, Eq)
+pub struct Ping {
+    pub time_usec: u64
+    pub seq: u32
+    pub target_system: u8
+    pub target_component: u8
+}
+
+@inline(always)
+priv fn decode_ping_full(b: [u8]) -> Ping {
+    Ping {
+        time_usec: std.bytes.load_u64_le(b, 0u64),
+        seq: std.bytes.load_u32_le(b, 8u64),
+        target_system: b[12u64],
+        target_component: b[13u64],
+    }
+}
+
+/// Decode `PING` (ID 4) from a wire payload.
+pub fn Ping.decode(payload: [u8]) -> Ping {
+    if payload.len() >= TOTAL_LEN_PING {
+        return decode_ping_full(payload)
+    }
+    let buf: [u8; 14] = [0u8; 14]
+    let _ = std.slice.copy_bytes(mut buf[0u64..payload.len()], payload)
+    decode_ping_full(buf)
+}
+
+/// Encode `PING` payload into `out`.
+pub fn Ping.encode_payload(m: Ping, version: MavlinkVersion, mut out: [u8]) -> u64 fails { MavlinkError } {
+    check_out_len(out, TOTAL_LEN_PING)?
+    std.bytes.store_u64_le_slice(mut out, 0u64, m.time_usec)
+    std.bytes.store_u32_le_slice(mut out, 8u64, m.seq)
+    out[12u64] = m.target_system
+    out[13u64] = m.target_component
+    match version {
+        .V1 => BASE_LEN_PING,
+        .V2 => v2_trimmed_payload_len(out[0u64..TOTAL_LEN_PING]),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 5. PARAM_REQUEST_READ (ID 20, CRC_EXTRA 214, base=20, total=20)
+// ---------------------------------------------------------------------------
+
+/// `PARAM_REQUEST_READ` (ID 20): request a single onboard parameter by name or index.
+@derive(Copy, Eq)
+pub struct ParamRequestRead {
+    pub param_index: i16
+    pub target_system: u8
+    pub target_component: u8
+    pub param_id: [u8; 16]
+}
+
+/// Return the NUL-terminated length of `param_id` (`0..=16`).
+@inline(always)
+pub fn ParamRequestRead.param_id_len(m: ParamRequestRead) -> u64 {
+    cstr_len(m.param_id)
+}
+
+@inline(always)
+priv fn decode_param_request_read_full(b: [u8]) -> ParamRequestRead {
+    ParamRequestRead {
+        param_index: std.bytes.load_i16_le(b, 0u64),
+        target_system: b[2u64],
+        target_component: b[3u64],
+        param_id: copy_fixed16(b, 4u64),
+    }
+}
+
+/// Decode `PARAM_REQUEST_READ` (ID 20) from a wire payload.
+pub fn ParamRequestRead.decode(payload: [u8]) -> ParamRequestRead {
+    if payload.len() >= TOTAL_LEN_PARAM_REQUEST_READ {
+        return decode_param_request_read_full(payload)
+    }
+    let buf: [u8; 20] = [0u8; 20]
+    let _ = std.slice.copy_bytes(mut buf[0u64..payload.len()], payload)
+    decode_param_request_read_full(buf)
+}
+
+/// Encode `PARAM_REQUEST_READ` payload into `out`.
+pub fn ParamRequestRead.encode_payload(m: ParamRequestRead, version: MavlinkVersion, mut out: [u8]) -> u64 fails { MavlinkError } {
+    check_out_len(out, TOTAL_LEN_PARAM_REQUEST_READ)?
+    store_i16_le(mut out, 0u64, m.param_index)
+    out[2u64] = m.target_system
+    out[3u64] = m.target_component
+    let _ = std.slice.copy_bytes(mut out[4u64..20u64], m.param_id)
+    match version {
+        .V1 => BASE_LEN_PARAM_REQUEST_READ,
+        .V2 => v2_trimmed_payload_len(out[0u64..TOTAL_LEN_PARAM_REQUEST_READ]),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 6. PARAM_VALUE (ID 22, CRC_EXTRA 220, base=25, total=25)
+// ---------------------------------------------------------------------------
+
+/// `PARAM_VALUE` (ID 22): emit the value and metadata of an onboard parameter.
+@derive(Copy, Eq)
+pub struct ParamValue {
+    pub param_value: f32
+    pub param_count: u16
+    pub param_index: u16
+    pub param_id: [u8; 16]
+    pub param_type: u8
+}
+
+/// Return the NUL-terminated length of `param_id` (`0..=16`).
+@inline(always)
+pub fn ParamValue.param_id_len(m: ParamValue) -> u64 {
+    cstr_len(m.param_id)
+}
+
+@inline(always)
+priv fn decode_param_value_full(b: [u8]) -> ParamValue {
+    ParamValue {
+        param_value: load_f32_le(b, 0u64),
+        param_count: std.bytes.load_u16_le(b, 4u64),
+        param_index: std.bytes.load_u16_le(b, 6u64),
+        param_id: copy_fixed16(b, 8u64),
+        param_type: b[24u64],
+    }
+}
+
+/// Decode `PARAM_VALUE` (ID 22) from a wire payload.
+pub fn ParamValue.decode(payload: [u8]) -> ParamValue {
+    if payload.len() >= TOTAL_LEN_PARAM_VALUE {
+        return decode_param_value_full(payload)
+    }
+    let buf: [u8; 25] = [0u8; 25]
+    let _ = std.slice.copy_bytes(mut buf[0u64..payload.len()], payload)
+    decode_param_value_full(buf)
+}
+
+/// Encode `PARAM_VALUE` payload into `out`.
+pub fn ParamValue.encode_payload(m: ParamValue, version: MavlinkVersion, mut out: [u8]) -> u64 fails { MavlinkError } {
+    check_out_len(out, TOTAL_LEN_PARAM_VALUE)?
+    store_f32_le(mut out, 0u64, m.param_value)
+    std.bytes.store_u16_le_slice(mut out, 4u64, m.param_count)
+    std.bytes.store_u16_le_slice(mut out, 6u64, m.param_index)
+    let _ = std.slice.copy_bytes(mut out[8u64..24u64], m.param_id)
+    out[24u64] = m.param_type
+    match version {
+        .V1 => BASE_LEN_PARAM_VALUE,
+        .V2 => v2_trimmed_payload_len(out[0u64..TOTAL_LEN_PARAM_VALUE]),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 7. GPS_RAW_INT (ID 24, CRC_EXTRA 24, base=30, total=52)
+// ---------------------------------------------------------------------------
+
+/// `GPS_RAW_INT` (ID 24): raw GNSS position, DOP, velocity, fix status, and v2 accuracy fields.
+@derive(Copy, Eq)
+pub struct GpsRawInt {
+    pub time_usec: u64
+    pub lat: i32
+    pub lon: i32
+    pub alt: i32
+    pub eph: u16
+    pub epv: u16
+    pub vel: u16
+    pub cog: u16
+    pub fix_type: u8
+    pub satellites_visible: u8
+    /// MAVLink v2 extension field (offset 30..34).
+    pub alt_ellipsoid: i32
+    /// MAVLink v2 extension field (offset 34..38).
+    pub h_acc: u32
+    /// MAVLink v2 extension field (offset 38..42).
+    pub v_acc: u32
+    /// MAVLink v2 extension field (offset 42..46).
+    pub vel_acc: u32
+    /// MAVLink v2 extension field (offset 46..50).
+    pub hdg_acc: u32
+    /// MAVLink v2 extension field (offset 50..52).
+    pub yaw: u16
+}
+
+@inline(always)
+priv fn decode_gps_raw_int_full(b: [u8]) -> GpsRawInt {
+    GpsRawInt {
+        time_usec: std.bytes.load_u64_le(b, 0u64),
+        lat: std.bytes.load_i32_le(b, 8u64),
+        lon: std.bytes.load_i32_le(b, 12u64),
+        alt: std.bytes.load_i32_le(b, 16u64),
+        eph: std.bytes.load_u16_le(b, 20u64),
+        epv: std.bytes.load_u16_le(b, 22u64),
+        vel: std.bytes.load_u16_le(b, 24u64),
+        cog: std.bytes.load_u16_le(b, 26u64),
+        fix_type: b[28u64],
+        satellites_visible: b[29u64],
+        alt_ellipsoid: std.bytes.load_i32_le(b, 30u64),
+        h_acc: std.bytes.load_u32_le(b, 34u64),
+        v_acc: std.bytes.load_u32_le(b, 38u64),
+        vel_acc: std.bytes.load_u32_le(b, 42u64),
+        hdg_acc: std.bytes.load_u32_le(b, 46u64),
+        yaw: std.bytes.load_u16_le(b, 50u64),
+    }
+}
+
+/// Decode `GPS_RAW_INT` (ID 24) from a wire payload.
+pub fn GpsRawInt.decode(payload: [u8]) -> GpsRawInt {
+    if payload.len() >= TOTAL_LEN_GPS_RAW_INT {
+        return decode_gps_raw_int_full(payload)
+    }
+    let buf: [u8; 52] = [0u8; 52]
+    let _ = std.slice.copy_bytes(mut buf[0u64..payload.len()], payload)
+    decode_gps_raw_int_full(buf)
+}
+
+/// Encode `GPS_RAW_INT` payload into `out`.
+pub fn GpsRawInt.encode_payload(m: GpsRawInt, version: MavlinkVersion, mut out: [u8]) -> u64 fails { MavlinkError } {
+    let req: u64 = match version { .V1 => BASE_LEN_GPS_RAW_INT, .V2 => TOTAL_LEN_GPS_RAW_INT }
+    check_out_len(out, req)?
+    std.bytes.store_u64_le_slice(mut out, 0u64, m.time_usec)
+    store_i32_le(mut out, 8u64, m.lat)
+    store_i32_le(mut out, 12u64, m.lon)
+    store_i32_le(mut out, 16u64, m.alt)
+    std.bytes.store_u16_le_slice(mut out, 20u64, m.eph)
+    std.bytes.store_u16_le_slice(mut out, 22u64, m.epv)
+    std.bytes.store_u16_le_slice(mut out, 24u64, m.vel)
+    std.bytes.store_u16_le_slice(mut out, 26u64, m.cog)
+    out[28u64] = m.fix_type
+    out[29u64] = m.satellites_visible
+    match version {
+        .V1 => BASE_LEN_GPS_RAW_INT,
+        .V2 => {
+            store_i32_le(mut out, 30u64, m.alt_ellipsoid)
+            std.bytes.store_u32_le_slice(mut out, 34u64, m.h_acc)
+            std.bytes.store_u32_le_slice(mut out, 38u64, m.v_acc)
+            std.bytes.store_u32_le_slice(mut out, 42u64, m.vel_acc)
+            std.bytes.store_u32_le_slice(mut out, 46u64, m.hdg_acc)
+            std.bytes.store_u16_le_slice(mut out, 50u64, m.yaw)
+            v2_trimmed_payload_len(out[0u64..TOTAL_LEN_GPS_RAW_INT])
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 8. RAW_IMU (ID 27, CRC_EXTRA 144, base=26, total=29)
+// ---------------------------------------------------------------------------
+
+/// `RAW_IMU` (ID 27): raw 9-DOF IMU sensor counts plus v2 sensor ID and temperature.
+@derive(Copy, Eq)
+pub struct RawImu {
+    pub time_usec: u64
+    pub xacc: i16
+    pub yacc: i16
+    pub zacc: i16
+    pub xgyro: i16
+    pub ygyro: i16
+    pub zgyro: i16
+    pub xmag: i16
+    pub ymag: i16
+    pub zmag: i16
+    /// MAVLink v2 extension field (offset 26).
+    pub id: u8
+    /// MAVLink v2 extension field (offset 27..29).
+    pub temperature: i16
+}
+
+@inline(always)
+priv fn decode_raw_imu_full(b: [u8]) -> RawImu {
+    RawImu {
+        time_usec: std.bytes.load_u64_le(b, 0u64),
+        xacc: std.bytes.load_i16_le(b, 8u64),
+        yacc: std.bytes.load_i16_le(b, 10u64),
+        zacc: std.bytes.load_i16_le(b, 12u64),
+        xgyro: std.bytes.load_i16_le(b, 14u64),
+        ygyro: std.bytes.load_i16_le(b, 16u64),
+        zgyro: std.bytes.load_i16_le(b, 18u64),
+        xmag: std.bytes.load_i16_le(b, 20u64),
+        ymag: std.bytes.load_i16_le(b, 22u64),
+        zmag: std.bytes.load_i16_le(b, 24u64),
+        id: b[26u64],
+        temperature: std.bytes.load_i16_le(b, 27u64),
+    }
+}
+
+/// Decode `RAW_IMU` (ID 27) from a wire payload.
+pub fn RawImu.decode(payload: [u8]) -> RawImu {
+    if payload.len() >= TOTAL_LEN_RAW_IMU {
+        return decode_raw_imu_full(payload)
+    }
+    let buf: [u8; 29] = [0u8; 29]
+    let _ = std.slice.copy_bytes(mut buf[0u64..payload.len()], payload)
+    decode_raw_imu_full(buf)
+}
+
+/// Encode `RAW_IMU` payload into `out`.
+pub fn RawImu.encode_payload(m: RawImu, version: MavlinkVersion, mut out: [u8]) -> u64 fails { MavlinkError } {
+    let req: u64 = match version { .V1 => BASE_LEN_RAW_IMU, .V2 => TOTAL_LEN_RAW_IMU }
+    check_out_len(out, req)?
+    std.bytes.store_u64_le_slice(mut out, 0u64, m.time_usec)
+    store_i16_le(mut out, 8u64, m.xacc)
+    store_i16_le(mut out, 10u64, m.yacc)
+    store_i16_le(mut out, 12u64, m.zacc)
+    store_i16_le(mut out, 14u64, m.xgyro)
+    store_i16_le(mut out, 16u64, m.ygyro)
+    store_i16_le(mut out, 18u64, m.zgyro)
+    store_i16_le(mut out, 20u64, m.xmag)
+    store_i16_le(mut out, 22u64, m.ymag)
+    store_i16_le(mut out, 24u64, m.zmag)
+    match version {
+        .V1 => BASE_LEN_RAW_IMU,
+        .V2 => {
+            out[26u64] = m.id
+            store_i16_le(mut out, 27u64, m.temperature)
+            v2_trimmed_payload_len(out[0u64..TOTAL_LEN_RAW_IMU])
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 9. ATTITUDE (ID 30, CRC_EXTRA 39, base=28, total=28)
+// ---------------------------------------------------------------------------
+
+/// `ATTITUDE` (ID 30): vehicle Euler angles (rad) and angular velocities (rad/s).
+@derive(Copy, Eq)
+pub struct Attitude {
+    pub time_boot_ms: u32
+    pub roll: f32
+    pub pitch: f32
+    pub yaw: f32
+    pub rollspeed: f32
+    pub pitchspeed: f32
+    pub yawspeed: f32
+}
+
+@inline(always)
+priv fn decode_attitude_full(b: [u8]) -> Attitude {
+    Attitude {
+        time_boot_ms: std.bytes.load_u32_le(b, 0u64),
+        roll: load_f32_le(b, 4u64),
+        pitch: load_f32_le(b, 8u64),
+        yaw: load_f32_le(b, 12u64),
+        rollspeed: load_f32_le(b, 16u64),
+        pitchspeed: load_f32_le(b, 20u64),
+        yawspeed: load_f32_le(b, 24u64),
+    }
+}
+
+/// Decode `ATTITUDE` (ID 30) from a wire payload.
+pub fn Attitude.decode(payload: [u8]) -> Attitude {
+    if payload.len() >= TOTAL_LEN_ATTITUDE {
+        return decode_attitude_full(payload)
+    }
+    let buf: [u8; 28] = [0u8; 28]
+    let _ = std.slice.copy_bytes(mut buf[0u64..payload.len()], payload)
+    decode_attitude_full(buf)
+}
+
+/// Encode `ATTITUDE` payload into `out`.
+pub fn Attitude.encode_payload(m: Attitude, version: MavlinkVersion, mut out: [u8]) -> u64 fails { MavlinkError } {
+    check_out_len(out, TOTAL_LEN_ATTITUDE)?
+    std.bytes.store_u32_le_slice(mut out, 0u64, m.time_boot_ms)
+    store_f32_le(mut out, 4u64, m.roll)
+    store_f32_le(mut out, 8u64, m.pitch)
+    store_f32_le(mut out, 12u64, m.yaw)
+    store_f32_le(mut out, 16u64, m.rollspeed)
+    store_f32_le(mut out, 20u64, m.pitchspeed)
+    store_f32_le(mut out, 24u64, m.yawspeed)
+    match version {
+        .V1 => BASE_LEN_ATTITUDE,
+        .V2 => v2_trimmed_payload_len(out[0u64..TOTAL_LEN_ATTITUDE]),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 10. LOCAL_POSITION_NED (ID 32, CRC_EXTRA 185, base=28, total=28)
+// ---------------------------------------------------------------------------
+
+/// `LOCAL_POSITION_NED` (ID 32): filtered local North-East-Down position (m) and velocity (m/s).
+@derive(Copy, Eq)
+pub struct LocalPositionNed {
+    pub time_boot_ms: u32
+    pub x: f32
+    pub y: f32
+    pub z: f32
+    pub vx: f32
+    pub vy: f32
+    pub vz: f32
+}
+
+@inline(always)
+priv fn decode_local_position_ned_full(b: [u8]) -> LocalPositionNed {
+    LocalPositionNed {
+        time_boot_ms: std.bytes.load_u32_le(b, 0u64),
+        x: load_f32_le(b, 4u64),
+        y: load_f32_le(b, 8u64),
+        z: load_f32_le(b, 12u64),
+        vx: load_f32_le(b, 16u64),
+        vy: load_f32_le(b, 20u64),
+        vz: load_f32_le(b, 24u64),
+    }
+}
+
+/// Decode `LOCAL_POSITION_NED` (ID 32) from a wire payload.
+pub fn LocalPositionNed.decode(payload: [u8]) -> LocalPositionNed {
+    if payload.len() >= TOTAL_LEN_LOCAL_POSITION_NED {
+        return decode_local_position_ned_full(payload)
+    }
+    let buf: [u8; 28] = [0u8; 28]
+    let _ = std.slice.copy_bytes(mut buf[0u64..payload.len()], payload)
+    decode_local_position_ned_full(buf)
+}
+
+/// Encode `LOCAL_POSITION_NED` payload into `out`.
+pub fn LocalPositionNed.encode_payload(m: LocalPositionNed, version: MavlinkVersion, mut out: [u8]) -> u64 fails { MavlinkError } {
+    check_out_len(out, TOTAL_LEN_LOCAL_POSITION_NED)?
+    std.bytes.store_u32_le_slice(mut out, 0u64, m.time_boot_ms)
+    store_f32_le(mut out, 4u64, m.x)
+    store_f32_le(mut out, 8u64, m.y)
+    store_f32_le(mut out, 12u64, m.z)
+    store_f32_le(mut out, 16u64, m.vx)
+    store_f32_le(mut out, 20u64, m.vy)
+    store_f32_le(mut out, 24u64, m.vz)
+    match version {
+        .V1 => BASE_LEN_LOCAL_POSITION_NED,
+        .V2 => v2_trimmed_payload_len(out[0u64..TOTAL_LEN_LOCAL_POSITION_NED]),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 11. GLOBAL_POSITION_INT (ID 33, CRC_EXTRA 104, base=28, total=28)
+// ---------------------------------------------------------------------------
+
+/// `GLOBAL_POSITION_INT` (ID 33): fused global WGS84 position (1e7 deg, mm) and ground velocity (cm/s).
+@derive(Copy, Eq)
+pub struct GlobalPositionInt {
+    pub time_boot_ms: u32
+    pub lat: i32
+    pub lon: i32
+    pub alt: i32
+    pub relative_alt: i32
+    pub vx: i16
+    pub vy: i16
+    pub vz: i16
+    pub hdg: u16
+}
+
+@inline(always)
+priv fn decode_global_position_int_full(b: [u8]) -> GlobalPositionInt {
+    GlobalPositionInt {
+        time_boot_ms: std.bytes.load_u32_le(b, 0u64),
+        lat: std.bytes.load_i32_le(b, 4u64),
+        lon: std.bytes.load_i32_le(b, 8u64),
+        alt: std.bytes.load_i32_le(b, 12u64),
+        relative_alt: std.bytes.load_i32_le(b, 16u64),
+        vx: std.bytes.load_i16_le(b, 20u64),
+        vy: std.bytes.load_i16_le(b, 22u64),
+        vz: std.bytes.load_i16_le(b, 24u64),
+        hdg: std.bytes.load_u16_le(b, 26u64),
+    }
+}
+
+/// Decode `GLOBAL_POSITION_INT` (ID 33) from a wire payload.
+pub fn GlobalPositionInt.decode(payload: [u8]) -> GlobalPositionInt {
+    if payload.len() >= TOTAL_LEN_GLOBAL_POSITION_INT {
+        return decode_global_position_int_full(payload)
+    }
+    let buf: [u8; 28] = [0u8; 28]
+    let _ = std.slice.copy_bytes(mut buf[0u64..payload.len()], payload)
+    decode_global_position_int_full(buf)
+}
+
+/// Encode `GLOBAL_POSITION_INT` payload into `out`.
+pub fn GlobalPositionInt.encode_payload(m: GlobalPositionInt, version: MavlinkVersion, mut out: [u8]) -> u64 fails { MavlinkError } {
+    check_out_len(out, TOTAL_LEN_GLOBAL_POSITION_INT)?
+    std.bytes.store_u32_le_slice(mut out, 0u64, m.time_boot_ms)
+    store_i32_le(mut out, 4u64, m.lat)
+    store_i32_le(mut out, 8u64, m.lon)
+    store_i32_le(mut out, 12u64, m.alt)
+    store_i32_le(mut out, 16u64, m.relative_alt)
+    store_i16_le(mut out, 20u64, m.vx)
+    store_i16_le(mut out, 22u64, m.vy)
+    store_i16_le(mut out, 24u64, m.vz)
+    std.bytes.store_u16_le_slice(mut out, 26u64, m.hdg)
+    match version {
+        .V1 => BASE_LEN_GLOBAL_POSITION_INT,
+        .V2 => v2_trimmed_payload_len(out[0u64..TOTAL_LEN_GLOBAL_POSITION_INT]),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 12. SERVO_OUTPUT_RAW (ID 36, CRC_EXTRA 222, base=21, total=37)
+// ---------------------------------------------------------------------------
+
+/// `SERVO_OUTPUT_RAW` (ID 36): raw PWM actuator outputs for channels 1..8 (base) and 9..16 (v2 extensions).
+@derive(Copy, Eq)
+pub struct ServoOutputRaw {
+    pub time_usec: u32
+    pub servo1_raw: u16
+    pub servo2_raw: u16
+    pub servo3_raw: u16
+    pub servo4_raw: u16
+    pub servo5_raw: u16
+    pub servo6_raw: u16
+    pub servo7_raw: u16
+    pub servo8_raw: u16
+    pub port: u8
+    /// MAVLink v2 extension fields (offsets 21..37).
+    pub servo9_raw: u16
+    pub servo10_raw: u16
+    pub servo11_raw: u16
+    pub servo12_raw: u16
+    pub servo13_raw: u16
+    pub servo14_raw: u16
+    pub servo15_raw: u16
+    pub servo16_raw: u16
+}
+
+@inline(always)
+priv fn decode_servo_output_raw_full(b: [u8]) -> ServoOutputRaw {
+    ServoOutputRaw {
+        time_usec: std.bytes.load_u32_le(b, 0u64),
+        servo1_raw: std.bytes.load_u16_le(b, 4u64),
+        servo2_raw: std.bytes.load_u16_le(b, 6u64),
+        servo3_raw: std.bytes.load_u16_le(b, 8u64),
+        servo4_raw: std.bytes.load_u16_le(b, 10u64),
+        servo5_raw: std.bytes.load_u16_le(b, 12u64),
+        servo6_raw: std.bytes.load_u16_le(b, 14u64),
+        servo7_raw: std.bytes.load_u16_le(b, 16u64),
+        servo8_raw: std.bytes.load_u16_le(b, 18u64),
+        port: b[20u64],
+        servo9_raw: std.bytes.load_u16_le(b, 21u64),
+        servo10_raw: std.bytes.load_u16_le(b, 23u64),
+        servo11_raw: std.bytes.load_u16_le(b, 25u64),
+        servo12_raw: std.bytes.load_u16_le(b, 27u64),
+        servo13_raw: std.bytes.load_u16_le(b, 29u64),
+        servo14_raw: std.bytes.load_u16_le(b, 31u64),
+        servo15_raw: std.bytes.load_u16_le(b, 33u64),
+        servo16_raw: std.bytes.load_u16_le(b, 35u64),
+    }
+}
+
+/// Decode `SERVO_OUTPUT_RAW` (ID 36) from a wire payload.
+pub fn ServoOutputRaw.decode(payload: [u8]) -> ServoOutputRaw {
+    if payload.len() >= TOTAL_LEN_SERVO_OUTPUT_RAW {
+        return decode_servo_output_raw_full(payload)
+    }
+    let buf: [u8; 37] = [0u8; 37]
+    let _ = std.slice.copy_bytes(mut buf[0u64..payload.len()], payload)
+    decode_servo_output_raw_full(buf)
+}
+
+/// Encode `SERVO_OUTPUT_RAW` payload into `out`.
+pub fn ServoOutputRaw.encode_payload(m: ServoOutputRaw, version: MavlinkVersion, mut out: [u8]) -> u64 fails { MavlinkError } {
+    let req: u64 = match version { .V1 => BASE_LEN_SERVO_OUTPUT_RAW, .V2 => TOTAL_LEN_SERVO_OUTPUT_RAW }
+    check_out_len(out, req)?
+    std.bytes.store_u32_le_slice(mut out, 0u64, m.time_usec)
+    std.bytes.store_u16_le_slice(mut out, 4u64, m.servo1_raw)
+    std.bytes.store_u16_le_slice(mut out, 6u64, m.servo2_raw)
+    std.bytes.store_u16_le_slice(mut out, 8u64, m.servo3_raw)
+    std.bytes.store_u16_le_slice(mut out, 10u64, m.servo4_raw)
+    std.bytes.store_u16_le_slice(mut out, 12u64, m.servo5_raw)
+    std.bytes.store_u16_le_slice(mut out, 14u64, m.servo6_raw)
+    std.bytes.store_u16_le_slice(mut out, 16u64, m.servo7_raw)
+    std.bytes.store_u16_le_slice(mut out, 18u64, m.servo8_raw)
+    out[20u64] = m.port
+    match version {
+        .V1 => BASE_LEN_SERVO_OUTPUT_RAW,
+        .V2 => {
+            std.bytes.store_u16_le_slice(mut out, 21u64, m.servo9_raw)
+            std.bytes.store_u16_le_slice(mut out, 23u64, m.servo10_raw)
+            std.bytes.store_u16_le_slice(mut out, 25u64, m.servo11_raw)
+            std.bytes.store_u16_le_slice(mut out, 27u64, m.servo12_raw)
+            std.bytes.store_u16_le_slice(mut out, 29u64, m.servo13_raw)
+            std.bytes.store_u16_le_slice(mut out, 31u64, m.servo14_raw)
+            std.bytes.store_u16_le_slice(mut out, 33u64, m.servo15_raw)
+            std.bytes.store_u16_le_slice(mut out, 35u64, m.servo16_raw)
+            v2_trimmed_payload_len(out[0u64..TOTAL_LEN_SERVO_OUTPUT_RAW])
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 13. MISSION_ITEM_INT (ID 73, CRC_EXTRA 38, base=37, total=38)
+// ---------------------------------------------------------------------------
+
+/// `MISSION_ITEM_INT` (ID 73): integer-encoded mission waypoint / geofence / rally item.
+@derive(Copy, Eq)
+pub struct MissionItemInt {
+    pub param1: f32
+    pub param2: f32
+    pub param3: f32
+    pub param4: f32
+    pub x: i32
+    pub y: i32
+    pub z: f32
+    pub seq: u16
+    pub command: u16
+    pub target_system: u8
+    pub target_component: u8
+    pub frame: u8
+    pub current: u8
+    pub autocontinue: u8
+    /// MAVLink v2 extension field (offset 37).
+    pub mission_type: u8
+}
+
+@inline(always)
+priv fn decode_mission_item_int_full(b: [u8]) -> MissionItemInt {
+    MissionItemInt {
+        param1: load_f32_le(b, 0u64),
+        param2: load_f32_le(b, 4u64),
+        param3: load_f32_le(b, 8u64),
+        param4: load_f32_le(b, 12u64),
+        x: std.bytes.load_i32_le(b, 16u64),
+        y: std.bytes.load_i32_le(b, 20u64),
+        z: load_f32_le(b, 24u64),
+        seq: std.bytes.load_u16_le(b, 28u64),
+        command: std.bytes.load_u16_le(b, 30u64),
+        target_system: b[32u64],
+        target_component: b[33u64],
+        frame: b[34u64],
+        current: b[35u64],
+        autocontinue: b[36u64],
+        mission_type: b[37u64],
+    }
+}
+
+/// Decode `MISSION_ITEM_INT` (ID 73) from a wire payload.
+pub fn MissionItemInt.decode(payload: [u8]) -> MissionItemInt {
+    if payload.len() >= TOTAL_LEN_MISSION_ITEM_INT {
+        return decode_mission_item_int_full(payload)
+    }
+    let buf: [u8; 38] = [0u8; 38]
+    let _ = std.slice.copy_bytes(mut buf[0u64..payload.len()], payload)
+    decode_mission_item_int_full(buf)
+}
+
+/// Encode `MISSION_ITEM_INT` payload into `out`.
+pub fn MissionItemInt.encode_payload(m: MissionItemInt, version: MavlinkVersion, mut out: [u8]) -> u64 fails { MavlinkError } {
+    let req: u64 = match version { .V1 => BASE_LEN_MISSION_ITEM_INT, .V2 => TOTAL_LEN_MISSION_ITEM_INT }
+    check_out_len(out, req)?
+    store_f32_le(mut out, 0u64, m.param1)
+    store_f32_le(mut out, 4u64, m.param2)
+    store_f32_le(mut out, 8u64, m.param3)
+    store_f32_le(mut out, 12u64, m.param4)
+    store_i32_le(mut out, 16u64, m.x)
+    store_i32_le(mut out, 20u64, m.y)
+    store_f32_le(mut out, 24u64, m.z)
+    std.bytes.store_u16_le_slice(mut out, 28u64, m.seq)
+    std.bytes.store_u16_le_slice(mut out, 30u64, m.command)
+    out[32u64] = m.target_system
+    out[33u64] = m.target_component
+    out[34u64] = m.frame
+    out[35u64] = m.current
+    out[36u64] = m.autocontinue
+    match version {
+        .V1 => BASE_LEN_MISSION_ITEM_INT,
+        .V2 => {
+            out[37u64] = m.mission_type
+            v2_trimmed_payload_len(out[0u64..TOTAL_LEN_MISSION_ITEM_INT])
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 14. VFR_HUD (ID 74, CRC_EXTRA 20, base=20, total=20)
+// ---------------------------------------------------------------------------
+
+/// `VFR_HUD` (ID 74): HUD airspeed, groundspeed, altitude, climb rate, heading, and throttle %.
+@derive(Copy, Eq)
+pub struct VfrHud {
+    pub airspeed: f32
+    pub groundspeed: f32
+    pub alt: f32
+    pub climb: f32
+    pub heading: i16
+    pub throttle: u16
+}
+
+@inline(always)
+priv fn decode_vfr_hud_full(b: [u8]) -> VfrHud {
+    VfrHud {
+        airspeed: load_f32_le(b, 0u64),
+        groundspeed: load_f32_le(b, 4u64),
+        alt: load_f32_le(b, 8u64),
+        climb: load_f32_le(b, 12u64),
+        heading: std.bytes.load_i16_le(b, 16u64),
+        throttle: std.bytes.load_u16_le(b, 18u64),
+    }
+}
+
+/// Decode `VFR_HUD` (ID 74) from a wire payload.
+pub fn VfrHud.decode(payload: [u8]) -> VfrHud {
+    if payload.len() >= TOTAL_LEN_VFR_HUD {
+        return decode_vfr_hud_full(payload)
+    }
+    let buf: [u8; 20] = [0u8; 20]
+    let _ = std.slice.copy_bytes(mut buf[0u64..payload.len()], payload)
+    decode_vfr_hud_full(buf)
+}
+
+/// Encode `VFR_HUD` payload into `out`.
+pub fn VfrHud.encode_payload(m: VfrHud, version: MavlinkVersion, mut out: [u8]) -> u64 fails { MavlinkError } {
+    check_out_len(out, TOTAL_LEN_VFR_HUD)?
+    store_f32_le(mut out, 0u64, m.airspeed)
+    store_f32_le(mut out, 4u64, m.groundspeed)
+    store_f32_le(mut out, 8u64, m.alt)
+    store_f32_le(mut out, 12u64, m.climb)
+    store_i16_le(mut out, 16u64, m.heading)
+    std.bytes.store_u16_le_slice(mut out, 18u64, m.throttle)
+    match version {
+        .V1 => BASE_LEN_VFR_HUD,
+        .V2 => v2_trimmed_payload_len(out[0u64..TOTAL_LEN_VFR_HUD]),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 15. COMMAND_LONG (ID 76, CRC_EXTRA 152, base=33, total=33)
+// ---------------------------------------------------------------------------
+
+/// `COMMAND_LONG` (ID 76): send a MAV_CMD with up to seven float parameters.
+@derive(Copy, Eq)
+pub struct CommandLong {
+    pub param1: f32
+    pub param2: f32
+    pub param3: f32
+    pub param4: f32
+    pub param5: f32
+    pub param6: f32
+    pub param7: f32
+    pub command: u16
+    pub target_system: u8
+    pub target_component: u8
+    pub confirmation: u8
+}
+
+@inline(always)
+priv fn decode_command_long_full(b: [u8]) -> CommandLong {
+    CommandLong {
+        param1: load_f32_le(b, 0u64),
+        param2: load_f32_le(b, 4u64),
+        param3: load_f32_le(b, 8u64),
+        param4: load_f32_le(b, 12u64),
+        param5: load_f32_le(b, 16u64),
+        param6: load_f32_le(b, 20u64),
+        param7: load_f32_le(b, 24u64),
+        command: std.bytes.load_u16_le(b, 28u64),
+        target_system: b[30u64],
+        target_component: b[31u64],
+        confirmation: b[32u64],
+    }
+}
+
+/// Decode `COMMAND_LONG` (ID 76) from a wire payload.
+pub fn CommandLong.decode(payload: [u8]) -> CommandLong {
+    if payload.len() >= TOTAL_LEN_COMMAND_LONG {
+        return decode_command_long_full(payload)
+    }
+    let buf: [u8; 33] = [0u8; 33]
+    let _ = std.slice.copy_bytes(mut buf[0u64..payload.len()], payload)
+    decode_command_long_full(buf)
+}
+
+/// Encode `COMMAND_LONG` payload into `out`.
+pub fn CommandLong.encode_payload(m: CommandLong, version: MavlinkVersion, mut out: [u8]) -> u64 fails { MavlinkError } {
+    check_out_len(out, TOTAL_LEN_COMMAND_LONG)?
+    store_f32_le(mut out, 0u64, m.param1)
+    store_f32_le(mut out, 4u64, m.param2)
+    store_f32_le(mut out, 8u64, m.param3)
+    store_f32_le(mut out, 12u64, m.param4)
+    store_f32_le(mut out, 16u64, m.param5)
+    store_f32_le(mut out, 20u64, m.param6)
+    store_f32_le(mut out, 24u64, m.param7)
+    std.bytes.store_u16_le_slice(mut out, 28u64, m.command)
+    out[30u64] = m.target_system
+    out[31u64] = m.target_component
+    out[32u64] = m.confirmation
+    match version {
+        .V1 => BASE_LEN_COMMAND_LONG,
+        .V2 => v2_trimmed_payload_len(out[0u64..TOTAL_LEN_COMMAND_LONG]),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 16. COMMAND_ACK (ID 77, CRC_EXTRA 143, base=3, total=10)
+// ---------------------------------------------------------------------------
+
+/// `COMMAND_ACK` (ID 77): report status of a received MAV_CMD (with v2 progress/target extensions).
+@derive(Copy, Eq)
+pub struct CommandAck {
+    pub command: u16
+    pub result: u8
+    /// MAVLink v2 extension field (offset 3).
+    pub progress: u8
+    /// MAVLink v2 extension field (offset 4..8).
+    pub result_param2: i32
+    /// MAVLink v2 extension field (offset 8).
+    pub target_system: u8
+    /// MAVLink v2 extension field (offset 9).
+    pub target_component: u8
+}
+
+@inline(always)
+priv fn decode_command_ack_full(b: [u8]) -> CommandAck {
+    CommandAck {
+        command: std.bytes.load_u16_le(b, 0u64),
+        result: b[2u64],
+        progress: b[3u64],
+        result_param2: std.bytes.load_i32_le(b, 4u64),
+        target_system: b[8u64],
+        target_component: b[9u64],
+    }
+}
+
+/// Decode `COMMAND_ACK` (ID 77) from a wire payload.
+pub fn CommandAck.decode(payload: [u8]) -> CommandAck {
+    if payload.len() >= TOTAL_LEN_COMMAND_ACK {
+        return decode_command_ack_full(payload)
+    }
+    let buf: [u8; 10] = [0u8; 10]
+    let _ = std.slice.copy_bytes(mut buf[0u64..payload.len()], payload)
+    decode_command_ack_full(buf)
+}
+
+/// Encode `COMMAND_ACK` payload into `out`.
+pub fn CommandAck.encode_payload(m: CommandAck, version: MavlinkVersion, mut out: [u8]) -> u64 fails { MavlinkError } {
+    let req: u64 = match version { .V1 => BASE_LEN_COMMAND_ACK, .V2 => TOTAL_LEN_COMMAND_ACK }
+    check_out_len(out, req)?
+    std.bytes.store_u16_le_slice(mut out, 0u64, m.command)
+    out[2u64] = m.result
+    match version {
+        .V1 => BASE_LEN_COMMAND_ACK,
+        .V2 => {
+            out[3u64] = m.progress
+            store_i32_le(mut out, 4u64, m.result_param2)
+            out[8u64] = m.target_system
+            out[9u64] = m.target_component
+            v2_trimmed_payload_len(out[0u64..TOTAL_LEN_COMMAND_ACK])
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 17. HIGHRES_IMU (ID 105, CRC_EXTRA 93, base=62, total=63)
+// ---------------------------------------------------------------------------
+
+/// `HIGHRES_IMU` (ID 105): calibrated SI-unit IMU + barometer telemetry plus v2 sensor ID.
+@derive(Copy, Eq)
+pub struct HighresImu {
+    pub time_usec: u64
+    pub xacc: f32
+    pub yacc: f32
+    pub zacc: f32
+    pub xgyro: f32
+    pub ygyro: f32
+    pub zgyro: f32
+    pub xmag: f32
+    pub ymag: f32
+    pub zmag: f32
+    pub abs_pressure: f32
+    pub diff_pressure: f32
+    pub pressure_alt: f32
+    pub temperature: f32
+    pub fields_updated: u16
+    /// MAVLink v2 extension field (offset 62).
+    pub id: u8
+}
+
+@inline(always)
+priv fn decode_highres_imu_full(b: [u8]) -> HighresImu {
+    HighresImu {
+        time_usec: std.bytes.load_u64_le(b, 0u64),
+        xacc: load_f32_le(b, 8u64),
+        yacc: load_f32_le(b, 12u64),
+        zacc: load_f32_le(b, 16u64),
+        xgyro: load_f32_le(b, 20u64),
+        ygyro: load_f32_le(b, 24u64),
+        zgyro: load_f32_le(b, 28u64),
+        xmag: load_f32_le(b, 32u64),
+        ymag: load_f32_le(b, 36u64),
+        zmag: load_f32_le(b, 40u64),
+        abs_pressure: load_f32_le(b, 44u64),
+        diff_pressure: load_f32_le(b, 48u64),
+        pressure_alt: load_f32_le(b, 52u64),
+        temperature: load_f32_le(b, 56u64),
+        fields_updated: std.bytes.load_u16_le(b, 60u64),
+        id: b[62u64],
+    }
+}
+
+/// Decode `HIGHRES_IMU` (ID 105) from a wire payload.
+pub fn HighresImu.decode(payload: [u8]) -> HighresImu {
+    if payload.len() >= TOTAL_LEN_HIGHRES_IMU {
+        return decode_highres_imu_full(payload)
+    }
+    let buf: [u8; 63] = [0u8; 63]
+    let _ = std.slice.copy_bytes(mut buf[0u64..payload.len()], payload)
+    decode_highres_imu_full(buf)
+}
+
+/// Encode `HIGHRES_IMU` payload into `out`.
+pub fn HighresImu.encode_payload(m: HighresImu, version: MavlinkVersion, mut out: [u8]) -> u64 fails { MavlinkError } {
+    let req: u64 = match version { .V1 => BASE_LEN_HIGHRES_IMU, .V2 => TOTAL_LEN_HIGHRES_IMU }
+    check_out_len(out, req)?
+    std.bytes.store_u64_le_slice(mut out, 0u64, m.time_usec)
+    store_f32_le(mut out, 8u64, m.xacc)
+    store_f32_le(mut out, 12u64, m.yacc)
+    store_f32_le(mut out, 16u64, m.zacc)
+    store_f32_le(mut out, 20u64, m.xgyro)
+    store_f32_le(mut out, 24u64, m.ygyro)
+    store_f32_le(mut out, 28u64, m.zgyro)
+    store_f32_le(mut out, 32u64, m.xmag)
+    store_f32_le(mut out, 36u64, m.ymag)
+    store_f32_le(mut out, 40u64, m.zmag)
+    store_f32_le(mut out, 44u64, m.abs_pressure)
+    store_f32_le(mut out, 48u64, m.diff_pressure)
+    store_f32_le(mut out, 52u64, m.pressure_alt)
+    store_f32_le(mut out, 56u64, m.temperature)
+    std.bytes.store_u16_le_slice(mut out, 60u64, m.fields_updated)
+    match version {
+        .V1 => BASE_LEN_HIGHRES_IMU,
+        .V2 => {
+            out[62u64] = m.id
+            v2_trimmed_payload_len(out[0u64..TOTAL_LEN_HIGHRES_IMU])
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 18. BATTERY_STATUS (ID 147, CRC_EXTRA 154, base=36, total=54)
+// ---------------------------------------------------------------------------
+
+/// `BATTERY_STATUS` (ID 147): smart battery telemetry, cell voltages (10 base + 4 v2 ext), and fault flags.
+@derive(Copy, Eq)
+pub struct BatteryStatus {
+    pub current_consumed: i32
+    pub energy_consumed: i32
+    pub temperature: i16
+    pub voltages: [u16; 10]
+    pub current_battery: i16
+    pub id: u8
+    pub battery_function: u8
+    pub battery_type: u8
+    pub battery_remaining: i8
+    /// MAVLink v2 extension field (offset 36..40).
+    pub time_remaining: i32
+    /// MAVLink v2 extension field (offset 40).
+    pub charge_state: u8
+    /// MAVLink v2 extension field (offset 41..49).
+    pub voltages_ext: [u16; 4]
+    /// MAVLink v2 extension field (offset 49).
+    pub mode: u8
+    /// MAVLink v2 extension field (offset 50..54).
+    pub fault_bitmask: u32
+}
+
+@inline(always)
+priv fn decode_battery_status_full(b: [u8]) -> BatteryStatus {
+    let volts: [u16; 10] = [
+        std.bytes.load_u16_le(b, 10u64),
+        std.bytes.load_u16_le(b, 12u64),
+        std.bytes.load_u16_le(b, 14u64),
+        std.bytes.load_u16_le(b, 16u64),
+        std.bytes.load_u16_le(b, 18u64),
+        std.bytes.load_u16_le(b, 20u64),
+        std.bytes.load_u16_le(b, 22u64),
+        std.bytes.load_u16_le(b, 24u64),
+        std.bytes.load_u16_le(b, 26u64),
+        std.bytes.load_u16_le(b, 28u64),
+    ]
+    let vext: [u16; 4] = [
+        std.bytes.load_u16_le(b, 41u64),
+        std.bytes.load_u16_le(b, 43u64),
+        std.bytes.load_u16_le(b, 45u64),
+        std.bytes.load_u16_le(b, 47u64),
+    ]
+    BatteryStatus {
+        current_consumed: std.bytes.load_i32_le(b, 0u64),
+        energy_consumed: std.bytes.load_i32_le(b, 4u64),
+        temperature: std.bytes.load_i16_le(b, 8u64),
+        voltages: volts,
+        current_battery: std.bytes.load_i16_le(b, 30u64),
+        id: b[32u64],
+        battery_function: b[33u64],
+        battery_type: b[34u64],
+        battery_remaining: b[35u64].to_i8(),
+        time_remaining: std.bytes.load_i32_le(b, 36u64),
+        charge_state: b[40u64],
+        voltages_ext: vext,
+        mode: b[49u64],
+        fault_bitmask: std.bytes.load_u32_le(b, 50u64),
+    }
+}
+
+/// Decode `BATTERY_STATUS` (ID 147) from a wire payload.
+pub fn BatteryStatus.decode(payload: [u8]) -> BatteryStatus {
+    if payload.len() >= TOTAL_LEN_BATTERY_STATUS {
+        return decode_battery_status_full(payload)
+    }
+    let buf: [u8; 54] = [0u8; 54]
+    let _ = std.slice.copy_bytes(mut buf[0u64..payload.len()], payload)
+    decode_battery_status_full(buf)
+}
+
+/// Encode `BATTERY_STATUS` payload into `out`.
+pub fn BatteryStatus.encode_payload(m: BatteryStatus, version: MavlinkVersion, mut out: [u8]) -> u64 fails { MavlinkError } {
+    let req: u64 = match version { .V1 => BASE_LEN_BATTERY_STATUS, .V2 => TOTAL_LEN_BATTERY_STATUS }
+    check_out_len(out, req)?
+    store_i32_le(mut out, 0u64, m.current_consumed)
+    store_i32_le(mut out, 4u64, m.energy_consumed)
+    store_i16_le(mut out, 8u64, m.temperature)
+    let i: u64 = 0u64
+    while i < 10u64 {
+        std.bytes.store_u16_le_slice(mut out, 10u64 + i * 2u64, m.voltages[i])
+        i += 1u64
+    }
+    store_i16_le(mut out, 30u64, m.current_battery)
+    out[32u64] = m.id
+    out[33u64] = m.battery_function
+    out[34u64] = m.battery_type
+    out[35u64] = m.battery_remaining.to_u8()
+    match version {
+        .V1 => BASE_LEN_BATTERY_STATUS,
+        .V2 => {
+            store_i32_le(mut out, 36u64, m.time_remaining)
+            out[40u64] = m.charge_state
+            std.bytes.store_u16_le_slice(mut out, 41u64, m.voltages_ext[0u64])
+            std.bytes.store_u16_le_slice(mut out, 43u64, m.voltages_ext[1u64])
+            std.bytes.store_u16_le_slice(mut out, 45u64, m.voltages_ext[2u64])
+            std.bytes.store_u16_le_slice(mut out, 47u64, m.voltages_ext[3u64])
+            out[49u64] = m.mode
+            std.bytes.store_u32_le_slice(mut out, 50u64, m.fault_bitmask)
+            v2_trimmed_payload_len(out[0u64..TOTAL_LEN_BATTERY_STATUS])
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 19. STATUSTEXT (ID 253, CRC_EXTRA 83, base=51, total=54)
+// ---------------------------------------------------------------------------
+
+/// `STATUSTEXT` (ID 253): severity-tagged status message (50-byte ASCII/UTF-8 buffer + v2 chunking).
+@derive(Copy, Eq)
+pub struct StatusText {
+    pub severity: u8
+    pub text: [u8; 50]
+    /// MAVLink v2 extension field (offset 51..53).
+    pub id: u16
+    /// MAVLink v2 extension field (offset 53).
+    pub chunk_seq: u8
+}
+
+/// Return the NUL-terminated length of `text` (`0..=50`).
+@inline(always)
+pub fn StatusText.text_len(m: StatusText) -> u64 {
+    cstr_len(m.text)
+}
+
+@inline(always)
+priv fn decode_statustext_full(b: [u8]) -> StatusText {
+    StatusText {
+        severity: b[0u64],
+        text: copy_fixed50(b, 1u64),
+        id: std.bytes.load_u16_le(b, 51u64),
+        chunk_seq: b[53u64],
+    }
+}
+
+/// Decode `STATUSTEXT` (ID 253) from a wire payload.
+pub fn StatusText.decode(payload: [u8]) -> StatusText {
+    if payload.len() >= TOTAL_LEN_STATUSTEXT {
+        return decode_statustext_full(payload)
+    }
+    let buf: [u8; 54] = [0u8; 54]
+    let _ = std.slice.copy_bytes(mut buf[0u64..payload.len()], payload)
+    decode_statustext_full(buf)
+}
+
+/// Encode `STATUSTEXT` payload into `out`.
+pub fn StatusText.encode_payload(m: StatusText, version: MavlinkVersion, mut out: [u8]) -> u64 fails { MavlinkError } {
+    let req: u64 = match version { .V1 => BASE_LEN_STATUSTEXT, .V2 => TOTAL_LEN_STATUSTEXT }
+    check_out_len(out, req)?
+    out[0u64] = m.severity
+    let _ = std.slice.copy_bytes(mut out[1u64..51u64], m.text)
+    match version {
+        .V1 => BASE_LEN_STATUSTEXT,
+        .V2 => {
+            std.bytes.store_u16_le_slice(mut out, 51u64, m.id)
+            out[53u64] = m.chunk_seq
+            v2_trimmed_payload_len(out[0u64..TOTAL_LEN_STATUSTEXT])
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Unified Common Dialect Message Enum
+// ---------------------------------------------------------------------------
+
+/// Typed sum over all 19 built-in `common` dialect MAVLink messages.
+@derive(Copy, Eq)
+pub enum CommonMessage {
+    Heartbeat(Heartbeat)
+    SysStatus(SysStatus)
+    SystemTime(SystemTime)
+    Ping(Ping)
+    ParamRequestRead(ParamRequestRead)
+    ParamValue(ParamValue)
+    GpsRawInt(GpsRawInt)
+    RawImu(RawImu)
+    Attitude(Attitude)
+    LocalPositionNed(LocalPositionNed)
+    GlobalPositionInt(GlobalPositionInt)
+    ServoOutputRaw(ServoOutputRaw)
+    MissionItemInt(MissionItemInt)
+    VfrHud(VfrHud)
+    CommandLong(CommandLong)
+    CommandAck(CommandAck)
+    HighresImu(HighresImu)
+    BatteryStatus(BatteryStatus)
+    StatusText(StatusText)
+}
+
+/// Decode a typed `CommonMessage` given `msgid` and wire `payload` (handling v1 and v2 zero-truncation).
+pub fn CommonMessage.decode(msgid: u32, payload: [u8]) -> CommonMessage fails { MavlinkError } {
+    match msgid {
+        0u32 => .Heartbeat(Heartbeat.decode(payload)),
+        1u32 => .SysStatus(SysStatus.decode(payload)),
+        2u32 => .SystemTime(SystemTime.decode(payload)),
+        4u32 => .Ping(Ping.decode(payload)),
+        20u32 => .ParamRequestRead(ParamRequestRead.decode(payload)),
+        22u32 => .ParamValue(ParamValue.decode(payload)),
+        24u32 => .GpsRawInt(GpsRawInt.decode(payload)),
+        27u32 => .RawImu(RawImu.decode(payload)),
+        30u32 => .Attitude(Attitude.decode(payload)),
+        32u32 => .LocalPositionNed(LocalPositionNed.decode(payload)),
+        33u32 => .GlobalPositionInt(GlobalPositionInt.decode(payload)),
+        36u32 => .ServoOutputRaw(ServoOutputRaw.decode(payload)),
+        73u32 => .MissionItemInt(MissionItemInt.decode(payload)),
+        74u32 => .VfrHud(VfrHud.decode(payload)),
+        76u32 => .CommandLong(CommandLong.decode(payload)),
+        77u32 => .CommandAck(CommandAck.decode(payload)),
+        105u32 => .HighresImu(HighresImu.decode(payload)),
+        147u32 => .BatteryStatus(BatteryStatus.decode(payload)),
+        253u32 => .StatusText(StatusText.decode(payload)),
+        _ => fail MavlinkError.UnknownMessageId { msgid: msgid },
+    }
+}
+
+/// Decode the typed `CommonMessage` carried by a parsed `MavlinkFrameView`.
+@inline(always)
+pub fn CommonMessage.decode_frame(frame: MavlinkFrameView) -> CommonMessage fails { MavlinkError } {
+    CommonMessage.decode(frame.header.message_id, frame.payload)?
+}
+
+/// Return the numeric MAVLink message ID for this message variant.
+@inline(always)
+pub fn CommonMessage.message_id(m: CommonMessage) -> u32 {
+    match m {
+        .Heartbeat(_) => MSG_HEARTBEAT,
+        .SysStatus(_) => MSG_SYS_STATUS,
+        .SystemTime(_) => MSG_SYSTEM_TIME,
+        .Ping(_) => MSG_PING,
+        .ParamRequestRead(_) => MSG_PARAM_REQUEST_READ,
+        .ParamValue(_) => MSG_PARAM_VALUE,
+        .GpsRawInt(_) => MSG_GPS_RAW_INT,
+        .RawImu(_) => MSG_RAW_IMU,
+        .Attitude(_) => MSG_ATTITUDE,
+        .LocalPositionNed(_) => MSG_LOCAL_POSITION_NED,
+        .GlobalPositionInt(_) => MSG_GLOBAL_POSITION_INT,
+        .ServoOutputRaw(_) => MSG_SERVO_OUTPUT_RAW,
+        .MissionItemInt(_) => MSG_MISSION_ITEM_INT,
+        .VfrHud(_) => MSG_VFR_HUD,
+        .CommandLong(_) => MSG_COMMAND_LONG,
+        .CommandAck(_) => MSG_COMMAND_ACK,
+        .HighresImu(_) => MSG_HIGHRES_IMU,
+        .BatteryStatus(_) => MSG_BATTERY_STATUS,
+        .StatusText(_) => MSG_STATUSTEXT,
+    }
+}
+
+/// Return the official `CRC_EXTRA` byte for this message variant.
+@inline(always)
+pub fn CommonMessage.crc_extra(m: CommonMessage) -> u8 {
+    match m {
+        .Heartbeat(_) => CRC_EXTRA_HEARTBEAT,
+        .SysStatus(_) => CRC_EXTRA_SYS_STATUS,
+        .SystemTime(_) => CRC_EXTRA_SYSTEM_TIME,
+        .Ping(_) => CRC_EXTRA_PING,
+        .ParamRequestRead(_) => CRC_EXTRA_PARAM_REQUEST_READ,
+        .ParamValue(_) => CRC_EXTRA_PARAM_VALUE,
+        .GpsRawInt(_) => CRC_EXTRA_GPS_RAW_INT,
+        .RawImu(_) => CRC_EXTRA_RAW_IMU,
+        .Attitude(_) => CRC_EXTRA_ATTITUDE,
+        .LocalPositionNed(_) => CRC_EXTRA_LOCAL_POSITION_NED,
+        .GlobalPositionInt(_) => CRC_EXTRA_GLOBAL_POSITION_INT,
+        .ServoOutputRaw(_) => CRC_EXTRA_SERVO_OUTPUT_RAW,
+        .MissionItemInt(_) => CRC_EXTRA_MISSION_ITEM_INT,
+        .VfrHud(_) => CRC_EXTRA_VFR_HUD,
+        .CommandLong(_) => CRC_EXTRA_COMMAND_LONG,
+        .CommandAck(_) => CRC_EXTRA_COMMAND_ACK,
+        .HighresImu(_) => CRC_EXTRA_HIGHRES_IMU,
+        .BatteryStatus(_) => CRC_EXTRA_BATTERY_STATUS,
+        .StatusText(_) => CRC_EXTRA_STATUSTEXT,
+    }
+}
+
+/// Encode this message's payload into `out`, returning the wire payload byte length.
+pub fn CommonMessage.encode_payload(m: CommonMessage, version: MavlinkVersion, mut out: [u8]) -> u64 fails { MavlinkError } {
+    match m {
+        .Heartbeat(v) => v.encode_payload(version, mut out)?,
+        .SysStatus(v) => v.encode_payload(version, mut out)?,
+        .SystemTime(v) => v.encode_payload(version, mut out)?,
+        .Ping(v) => v.encode_payload(version, mut out)?,
+        .ParamRequestRead(v) => v.encode_payload(version, mut out)?,
+        .ParamValue(v) => v.encode_payload(version, mut out)?,
+        .GpsRawInt(v) => v.encode_payload(version, mut out)?,
+        .RawImu(v) => v.encode_payload(version, mut out)?,
+        .Attitude(v) => v.encode_payload(version, mut out)?,
+        .LocalPositionNed(v) => v.encode_payload(version, mut out)?,
+        .GlobalPositionInt(v) => v.encode_payload(version, mut out)?,
+        .ServoOutputRaw(v) => v.encode_payload(version, mut out)?,
+        .MissionItemInt(v) => v.encode_payload(version, mut out)?,
+        .VfrHud(v) => v.encode_payload(version, mut out)?,
+        .CommandLong(v) => v.encode_payload(version, mut out)?,
+        .CommandAck(v) => v.encode_payload(version, mut out)?,
+        .HighresImu(v) => v.encode_payload(version, mut out)?,
+        .BatteryStatus(v) => v.encode_payload(version, mut out)?,
+        .StatusText(v) => v.encode_payload(version, mut out)?,
+    }
+}

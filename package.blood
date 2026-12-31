@@ -1,0 +1,27 @@
+/// Pure Blood zero-allocation MAVLink v1 (`0xFE`) & v2 (`0xFD`) binary wire protocol codec:
+/// - Framing & CRC-16/MCRF4XX (X.25, polynomial `0x8408`, init `0xFFFF`, `CRC_EXTRA` per `msgid`):
+///   table-accelerated `crc16_mcrf4xx_update`, `crc16_mcrf4xx`, `crc16_mcrf4xx_with_extra`,
+///   and `compute_crc_extra_signature`
+/// - Full MAVLink v1 (`0xFE`) and v2 (`0xFD`) wire framing: `MavlinkVersion`, `MavlinkHeader`,
+///   `MavlinkSignature`, zero-alloc `MavlinkFrameView`, strict and SIMD-resync `MavlinkFrameIter`
+///   (`std.bytes.find_byte2`), MAVLink v2 zero-truncation (both decode zero-padding and canonical
+///   encode trailing-zero stripping preserving at least 1 byte), and MAVLink v2 Packet Signing
+///   (`IFLAG_SIGNED = 0x01`, 13-byte trailer with 48-bit LE timestamp and SHA-256_48 via
+///   `std.crypto.Sha256`)
+/// - 19 canonical `common` dialect UAV/PX4/ArduPilot telemetry & command messages with exact
+///   8B->4B->2B->1B field ordering, MAVLink v2 extension fields, and official `CRC_EXTRA`:
+///   `HEARTBEAT (0)`, `SYS_STATUS (1)`, `SYSTEM_TIME (2)`, `PING (4)`, `PARAM_REQUEST_READ (20)`,
+///   `PARAM_VALUE (22)`, `GPS_RAW_INT (24)`, `RAW_IMU (27)`, `ATTITUDE (30)`,
+///   `LOCAL_POSITION_NED (32)`, `GLOBAL_POSITION_INT (33)`, `SERVO_OUTPUT_RAW (36)`,
+///   `MISSION_ITEM_INT (73)`, `VFR_HUD (74)`, `COMMAND_LONG (76)`, `COMMAND_ACK (77)`,
+///   `HIGHRES_IMU (105)`, `BATTERY_STATUS (147)`, and `STATUSTEXT (253)`
+/// - Zero-allocation `SliceMavlinkWriter` (`mut [u8]`) and growable `MavlinkWriter`
+///   (`std.bytes.Bytes`) supporting V1, V2 zero-truncation, and optional V2 SHA-256 signing.
+/// Zero capabilities (`caps: []`), zero `unsafe`, zero external dependencies,
+/// freestanding `wasm32-unknown-unknown` compatible.
+Package {
+    name: "mavlink_wire"
+    version: "0.1.0"
+    src: "."
+    caps: []
+}

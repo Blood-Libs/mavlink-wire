@@ -1,0 +1,448 @@
+/// Zero-allocation `@budget(max_heap_allocs: 0)` proofs, `std.Tape` property round-trip
+/// tests, and zero-trap fuzzing suites for `mavlink_wire`.
+namespace mavlink_wire
+
+// ---------------------------------------------------------------------------
+// 1. `@budget(max_heap_allocs: 0)` Zero-Allocation Proofs
+// ---------------------------------------------------------------------------
+
+@budget(max_heap_allocs: 0)
+@overflow(wrap)
+priv fn zero_alloc_crc_proof(data: [u8]) -> u16 {
+    let c1: u16 = crc16_mcrf4xx(data)
+    let c2: u16 = crc16_mcrf4xx_update(CRC16_INIT, data)
+    let c3: u16 = crc16_mcrf4xx_with_extra(data, CRC_EXTRA_HEARTBEAT)
+    c1 ^ c2 ^ c3
+}
+
+@budget(max_heap_allocs: 0)
+@overflow(wrap)
+priv fn zero_alloc_encode_all_19_and_decode_stream(ver: MavlinkVersion) -> (u64, u64) fails { MavlinkError } {
+    let wire: [u8; 2048] = [0u8; 2048]
+    let w: SliceMavlinkWriter = SliceMavlinkWriter.new()
+    let pid: [u8; 16] = [
+        0x4Du8, 0x50u8, 0x43u8, 0x5Fu8, 0x58u8, 0x59u8, 0x00u8, 0x00u8,
+        0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8,
+    ]
+    let txt: [u8; 50] = [0u8; 50]
+    txt[0u64] = 0x4Fu8
+    txt[1u64] = 0x4Bu8
+
+    let _ = w.write_common(mut wire, ver, 0u8, 1u8, 1u8, .Heartbeat(Heartbeat {
+        custom_mode: 5u32, mav_type: 2u8, autopilot: 12u8, base_mode: 0x81u8, system_status: 4u8, mavlink_version: 3u8,
+    }))?
+    let _ = w.write_common(mut wire, ver, 1u8, 1u8, 1u8, .SysStatus(SysStatus {
+        onboard_control_sensors_present: 0x3Fu32, onboard_control_sensors_enabled: 0x3Fu32, onboard_control_sensors_health: 0x3Fu32,
+        load: 250u16, voltage_battery: 15600u16, current_battery: 1200i16, drop_rate_comm: 0u16, errors_comm: 0u16,
+        errors_count1: 0u16, errors_count2: 0u16, errors_count3: 0u16, errors_count4: 0u16, battery_remaining: 80i8,
+        onboard_control_sensors_present_extended: 3u32, onboard_control_sensors_enabled_extended: 3u32, onboard_control_sensors_health_extended: 3u32,
+    }))?
+    let _ = w.write_common(mut wire, ver, 2u8, 1u8, 1u8, .SystemTime(SystemTime {
+        time_unix_usec: 1735689600000000u64, time_boot_ms: 5000u32,
+    }))?
+    let _ = w.write_common(mut wire, ver, 3u8, 1u8, 1u8, .Ping(Ping {
+        time_usec: 100000u64, seq: 1u32, target_system: 255u8, target_component: 190u8,
+    }))?
+    let _ = w.write_common(mut wire, ver, 4u8, 255u8, 190u8, .ParamRequestRead(ParamRequestRead {
+        param_index: -1i16, target_system: 1u8, target_component: 1u8, param_id: pid,
+    }))?
+    let _ = w.write_common(mut wire, ver, 5u8, 1u8, 1u8, .ParamValue(ParamValue {
+        param_value: 3.5f32, param_count: 500u16, param_index: 7u16, param_id: pid, param_type: 9u8,
+    }))?
+    let _ = w.write_common(mut wire, ver, 6u8, 1u8, 1u8, .GpsRawInt(GpsRawInt {
+        time_usec: 200000u64, lat: -235505200i32, lon: -466333080i32, alt: 760000i32,
+        eph: 110u16, epv: 130u16, vel: 500u16, cog: 9000u16, fix_type: 3u8, satellites_visible: 14u8,
+        alt_ellipsoid: 755000i32, h_acc: 300u32, v_acc: 400u32, vel_acc: 50u32, hdg_acc: 15000u32, yaw: 9000u16,
+    }))?
+    let _ = w.write_common(mut wire, ver, 7u8, 1u8, 1u8, .RawImu(RawImu {
+        time_usec: 210000u64, xacc: 1i16, yacc: -2i16, zacc: -980i16, xgyro: 3i16, ygyro: -4i16, zgyro: 5i16,
+        xmag: 200i16, ymag: -30i16, zmag: 400i16, id: 0u8, temperature: 3100i16,
+    }))?
+    let _ = w.write_common(mut wire, ver, 8u8, 1u8, 1u8, .Attitude(Attitude {
+        time_boot_ms: 5100u32, roll: 0.1f32, pitch: -0.05f32, yaw: 1.2f32, rollspeed: 0.01f32, pitchspeed: -0.01f32, yawspeed: 0.02f32,
+    }))?
+    let _ = w.write_common(mut wire, ver, 9u8, 1u8, 1u8, .LocalPositionNed(LocalPositionNed {
+        time_boot_ms: 5120u32, x: 10.0f32, y: 20.0f32, z: -15.0f32, vx: 2.0f32, vy: 1.0f32, vz: -0.5f32,
+    }))?
+    let _ = w.write_common(mut wire, ver, 10u8, 1u8, 1u8, .GlobalPositionInt(GlobalPositionInt {
+        time_boot_ms: 5140u32, lat: -235505200i32, lon: -466333080i32, alt: 775000i32, relative_alt: 15000i32,
+        vx: 200i16, vy: 100i16, vz: -50i16, hdg: 9000u16,
+    }))?
+    let _ = w.write_common(mut wire, ver, 11u8, 1u8, 1u8, .ServoOutputRaw(ServoOutputRaw {
+        time_usec: 220000u32, servo1_raw: 1500u16, servo2_raw: 1510u16, servo3_raw: 1520u16, servo4_raw: 1530u16,
+        servo5_raw: 1000u16, servo6_raw: 1000u16, servo7_raw: 1000u16, servo8_raw: 1000u16, port: 0u8,
+        servo9_raw: 1100u16, servo10_raw: 1200u16, servo11_raw: 0u16, servo12_raw: 0u16,
+        servo13_raw: 0u16, servo14_raw: 0u16, servo15_raw: 0u16, servo16_raw: 0u16,
+    }))?
+    let _ = w.write_common(mut wire, ver, 12u8, 255u8, 190u8, .MissionItemInt(MissionItemInt {
+        param1: 0.0f32, param2: 1.0f32, param3: 0.0f32, param4: 0.0f32, x: -235505200i32, y: -466333080i32,
+        z: 50.0f32, seq: 1u16, command: 16u16, target_system: 1u8, target_component: 1u8, frame: 6u8,
+        current: 1u8, autocontinue: 1u8, mission_type: 0u8,
+    }))?
+    let _ = w.write_common(mut wire, ver, 13u8, 1u8, 1u8, .VfrHud(VfrHud {
+        airspeed: 12.0f32, groundspeed: 11.5f32, alt: 50.0f32, climb: 0.5f32, heading: 90i16, throttle: 55u16,
+    }))?
+    let _ = w.write_common(mut wire, ver, 14u8, 255u8, 190u8, .CommandLong(CommandLong {
+        param1: 1.0f32, param2: 0.0f32, param3: 0.0f32, param4: 0.0f32, param5: 0.0f32, param6: 0.0f32, param7: 0.0f32,
+        command: 400u16, target_system: 1u8, target_component: 1u8, confirmation: 0u8,
+    }))?
+    let _ = w.write_common(mut wire, ver, 15u8, 1u8, 1u8, .CommandAck(CommandAck {
+        command: 400u16, result: 0u8, progress: 100u8, result_param2: 0i32, target_system: 255u8, target_component: 190u8,
+    }))?
+    let _ = w.write_common(mut wire, ver, 16u8, 1u8, 1u8, .HighresImu(HighresImu {
+        time_usec: 230000u64, xacc: 0.1f32, yacc: -0.2f32, zacc: -9.8f32, xgyro: 0.01f32, ygyro: 0.02f32, zgyro: -0.01f32,
+        xmag: 0.2f32, ymag: -0.1f32, zmag: 0.4f32, abs_pressure: 1013.0f32, diff_pressure: 0.5f32, pressure_alt: 760.0f32,
+        temperature: 25.0f32, fields_updated: 0x1FFFu16, id: 1u8,
+    }))?
+    let _ = w.write_common(mut wire, ver, 17u8, 1u8, 1u8, .BatteryStatus(BatteryStatus {
+        current_consumed: 500i32, energy_consumed: 300i32, temperature: 3000i16,
+        voltages: [4100u16, 4101u16, 4099u16, 4100u16, 65535u16, 65535u16, 65535u16, 65535u16, 65535u16, 65535u16],
+        current_battery: 1200i16, id: 0u8, battery_function: 2u8, battery_type: 1u8, battery_remaining: 88i8,
+        time_remaining: 1200i32, charge_state: 1u8, voltages_ext: [0u16; 4], mode: 0u8, fault_bitmask: 0u32,
+    }))?
+    let _ = w.write_common(mut wire, ver, 18u8, 1u8, 1u8, .StatusText(StatusText {
+        severity: 6u8, text: txt, id: 1u16, chunk_seq: 0u8,
+    }))?
+
+    let total: u64 = w.written_len()
+    let it: MavlinkFrameIter = MavlinkFrameIter.new(wire[0u64..total])
+    let count: u64 = 0u64
+    let acc: u64 = 0u64
+    loop {
+        let .Some(frame) = it.next_common()? else { break }
+        let msg: CommonMessage = CommonMessage.decode_frame(frame)?
+        acc = (acc * 131u64) ^ msg.message_id().to_u64() ^ frame.header.seq.to_u64() ^ frame.checksum.to_u64()
+        count += 1u64
+    }
+    (count, acc)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_sign_and_verify_proof(key: [u8]) -> u64 fails { MavlinkError } {
+    let wire: [u8; 256] = [0u8; 256]
+    let w: SliceMavlinkWriter = SliceMavlinkWriter.new()
+    let hb: Heartbeat = Heartbeat {
+        custom_mode: 77u32,
+        mav_type: MAV_TYPE_QUADROTOR,
+        autopilot: MAV_AUTOPILOT_PX4,
+        base_mode: MAV_MODE_FLAG_SAFETY_ARMED,
+        system_status: MAV_STATE_ACTIVE,
+        mavlink_version: 3u8,
+    }
+    let n: u64 = w.write_common_signed(mut wire, 42u8, 1u8, 1u8, .Heartbeat(hb), 9u8, 0x0011_2233_4455u64, key)?
+    let frame: MavlinkFrameView = MavlinkFrameView.parse_common(wire[0u64..n])?
+    frame.verify_signature(key)?
+    let decoded: CommonMessage = CommonMessage.decode_frame(frame)?
+    assert decoded == .Heartbeat(hb)
+    n
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_resync_proof(stream: [u8]) -> u64 fails { MavlinkError } {
+    let it: MavlinkFrameIter = MavlinkFrameIter.new_resync(stream)
+    let count: u64 = 0u64
+    loop {
+        let .Some(frame) = it.next_common()? else { break }
+        let _ = CommonMessage.decode_frame(frame)?
+        count += 1u64
+    }
+    count
+}
+
+test "budget_zero_alloc_crc16_mcrf4xx" {
+    let buf: [u8; 9] = [0x31u8, 0x32u8, 0x33u8, 0x34u8, 0x35u8, 0x36u8, 0x37u8, 0x38u8, 0x39u8]
+    let r: u16 = zero_alloc_crc_proof(buf)
+    assert r != 0u16
+}
+
+test "budget_zero_alloc_all_19_common_messages_v1" {
+    let (count, acc): (u64, u64) = zero_alloc_encode_all_19_and_decode_stream(.V1)?
+    assert count == 19u64
+    assert acc != 0u64
+}
+
+test "budget_zero_alloc_all_19_common_messages_v2" {
+    let (count, acc): (u64, u64) = zero_alloc_encode_all_19_and_decode_stream(.V2)?
+    assert count == 19u64
+    assert acc != 0u64
+}
+
+test "budget_zero_alloc_v2_sha256_signing_and_verify" {
+    let key: [u8; 32] = [
+        0x10u8, 0x20u8, 0x30u8, 0x40u8, 0x50u8, 0x60u8, 0x70u8, 0x80u8,
+        0x90u8, 0xA0u8, 0xB0u8, 0xC0u8, 0xD0u8, 0xE0u8, 0xF0u8, 0x01u8,
+        0x11u8, 0x21u8, 0x31u8, 0x41u8, 0x51u8, 0x61u8, 0x71u8, 0x81u8,
+        0x91u8, 0xA1u8, 0xB1u8, 0xC1u8, 0xD1u8, 0xE1u8, 0xF1u8, 0xFFu8,
+    ]
+    let n: u64 = zero_alloc_sign_and_verify_proof(key)?
+    assert n == V2_HEADER_LEN + 9u64 + CHECKSUM_LEN + SIGNATURE_LEN
+}
+
+test "budget_zero_alloc_resync_noisy_stream" {
+    let buf: [u8; 128] = [0x55u8; 128]
+    buf[0u64] = 0xFEu8
+    buf[1u64] = 0x05u8
+    buf[5u64] = 0xFDu8
+    buf[6u64] = 0x03u8
+    buf[7u64] = 0x80u8
+    let w: SliceMavlinkWriter = SliceMavlinkWriter.new()
+    let hb: Heartbeat = Heartbeat {
+        custom_mode: 9u32, mav_type: 2u8, autopilot: 12u8, base_mode: 0x81u8, system_status: 4u8, mavlink_version: 3u8,
+    }
+    let _ = w.write_common(mut buf[16u64..128u64], .V1, 1u8, 1u8, 1u8, .Heartbeat(hb))?
+    let _ = w.write_common(mut buf[64u64..128u64], .V2, 2u8, 1u8, 1u8, .Heartbeat(hb))?
+    let count: u64 = zero_alloc_resync_proof(buf)?
+    assert count == 2u64
+}
+
+// ---------------------------------------------------------------------------
+// 2. Property Tests (`std.Tape`)
+// ---------------------------------------------------------------------------
+
+priv fn draw_byte(mut t: std.Tape) -> u8 {
+    t.pick(256u64).to_u8()
+}
+
+priv fn draw_u16(mut t: std.Tape) -> u16 {
+    let lo: u16 = draw_byte(mut t).to_u16()
+    let hi: u16 = draw_byte(mut t).to_u16()
+    lo | (hi << 8u16)
+}
+
+priv fn draw_u32(mut t: std.Tape) -> u32 {
+    let lo: u32 = draw_u16(mut t).to_u32()
+    let hi: u32 = draw_u16(mut t).to_u32()
+    lo | (hi << 16u32)
+}
+
+priv fn draw_u64(mut t: std.Tape) -> u64 {
+    let lo: u64 = draw_u32(mut t).to_u64()
+    let hi: u64 = draw_u32(mut t).to_u64()
+    lo | (hi << 32u64)
+}
+
+priv fn draw_finite_f32(mut t: std.Tape) -> f32 {
+    let raw: i32 = draw_u16(mut t).to_i32() - 32768i32
+    raw.to_f32() * 0.015625f32
+}
+
+test "property_v2_roundtrip_heartbeat_and_attitude" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let hb: Heartbeat = Heartbeat {
+        custom_mode: draw_u32(mut t),
+        mav_type: draw_byte(mut t),
+        autopilot: draw_byte(mut t),
+        base_mode: draw_byte(mut t),
+        system_status: draw_byte(mut t),
+        mavlink_version: draw_byte(mut t),
+    }
+    let att: Attitude = Attitude {
+        time_boot_ms: draw_u32(mut t),
+        roll: draw_finite_f32(mut t),
+        pitch: draw_finite_f32(mut t),
+        yaw: draw_finite_f32(mut t),
+        rollspeed: draw_finite_f32(mut t),
+        pitchspeed: draw_finite_f32(mut t),
+        yawspeed: draw_finite_f32(mut t),
+    }
+    let seq: u8 = draw_byte(mut t)
+    let sys: u8 = draw_byte(mut t)
+    let comp: u8 = draw_byte(mut t)
+
+    let buf: [u8; 128] = [0u8; 128]
+    let w: SliceMavlinkWriter = SliceMavlinkWriter.new()
+    let _ = w.write_common(mut buf, .V2, seq, sys, comp, .Heartbeat(hb))?
+    let _ = w.write_common(mut buf, .V2, seq.wrapping_add(1u8), sys, comp, .Attitude(att))?
+
+    let it: MavlinkFrameIter = MavlinkFrameIter.new(buf[0u64..w.written_len()])
+    let .Some(f1) = it.next_common()? else { assert false; return }
+    assert CommonMessage.decode_frame(f1)? == .Heartbeat(hb)
+    let .Some(f2) = it.next_common()? else { assert false; return }
+    assert CommonMessage.decode_frame(f2)? == .Attitude(att)
+    assert it.next_common()?.is_none()
+}
+
+test "property_v2_roundtrip_gps_and_command_ack_with_extensions" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let gps: GpsRawInt = GpsRawInt {
+        time_usec: draw_u64(mut t),
+        lat: draw_u32(mut t).to_i32(),
+        lon: draw_u32(mut t).to_i32(),
+        alt: draw_u32(mut t).to_i32(),
+        eph: draw_u16(mut t),
+        epv: draw_u16(mut t),
+        vel: draw_u16(mut t),
+        cog: draw_u16(mut t),
+        fix_type: draw_byte(mut t),
+        satellites_visible: draw_byte(mut t),
+        alt_ellipsoid: draw_u32(mut t).to_i32(),
+        h_acc: draw_u32(mut t),
+        v_acc: draw_u32(mut t),
+        vel_acc: draw_u32(mut t),
+        hdg_acc: draw_u32(mut t),
+        yaw: draw_u16(mut t),
+    }
+    let ack: CommandAck = CommandAck {
+        command: draw_u16(mut t),
+        result: draw_byte(mut t),
+        progress: draw_byte(mut t),
+        result_param2: draw_u32(mut t).to_i32(),
+        target_system: draw_byte(mut t),
+        target_component: draw_byte(mut t),
+    }
+    let buf: [u8; 160] = [0u8; 160]
+    let w: SliceMavlinkWriter = SliceMavlinkWriter.new()
+    let _ = w.write_common(mut buf, .V2, draw_byte(mut t), draw_byte(mut t), draw_byte(mut t), .GpsRawInt(gps))?
+    let _ = w.write_common(mut buf, .V2, draw_byte(mut t), draw_byte(mut t), draw_byte(mut t), .CommandAck(ack))?
+
+    let it: MavlinkFrameIter = MavlinkFrameIter.new(buf[0u64..w.written_len()])
+    let .Some(f1) = it.next_common()? else { assert false; return }
+    assert CommonMessage.decode_frame(f1)? == .GpsRawInt(gps)
+    let .Some(f2) = it.next_common()? else { assert false; return }
+    assert CommonMessage.decode_frame(f2)? == .CommandAck(ack)
+}
+
+test "property_v2_zero_truncation_invariance" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    // Build a payload with random prefix followed by trailing zeros; verify trimmed and full decode identically
+    let full: [u8; 28] = [0u8; 28]
+    let active_len: u64 = t.pick(29u64)
+    let i: u64 = 0u64
+    while i < active_len {
+        full[i] = draw_byte(mut t)
+        i += 1u64
+    }
+    let trimmed_len: u64 = v2_trimmed_payload_len(full)
+    assert trimmed_len >= 1u64 && trimmed_len <= 28u64
+    let g_full: GlobalPositionInt = GlobalPositionInt.decode(full)
+    let g_trim: GlobalPositionInt = GlobalPositionInt.decode(full[0u64..trimmed_len])
+    assert g_full == g_trim
+}
+
+test "property_v2_signed_roundtrip_and_tamper_rejection" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let key: [u8; 32] = [0u8; 32]
+    let k: u64 = 0u64
+    while k < 32u64 {
+        key[k] = draw_byte(mut t)
+        k += 1u64
+    }
+    let link_id: u8 = draw_byte(mut t)
+    let ts: u64 = draw_u64(mut t) & 0x0000_FFFF_FFFF_FFFFu64
+    let ping: Ping = Ping {
+        time_usec: draw_u64(mut t),
+        seq: draw_u32(mut t),
+        target_system: draw_byte(mut t),
+        target_component: draw_byte(mut t),
+    }
+    let buf: [u8; 64] = [0u8; 64]
+    let w: SliceMavlinkWriter = SliceMavlinkWriter.new()
+    let n: u64 = w.write_common_signed(mut buf, draw_byte(mut t), draw_byte(mut t), draw_byte(mut t), .Ping(ping), link_id, ts, key)?
+    let frame: MavlinkFrameView = MavlinkFrameView.parse_common(buf[0u64..n])?
+    frame.verify_signature(key)?
+    let .Some(sig) = frame.signature() else { assert false; return }
+    assert sig.link_id == link_id
+    assert sig.timestamp == ts
+    assert CommonMessage.decode_frame(frame)? == .Ping(ping)
+
+    // Flip one bit in the signature tag -> must fail verification
+    let flip_idx: u64 = n - 1u64 - t.pick(6u64)
+    buf[flip_idx] ^= 1u8
+    let tampered: MavlinkFrameView = MavlinkFrameView.parse_common(buf[0u64..n])?
+    let res: Result<(), MavlinkError> = try tampered.verify_signature(key)
+    assert res == .Err(MavlinkError.BadSignature)
+}
+
+test "property_resync_recovers_frame_behind_random_noise" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let noise_len: u64 = t.pick(40u64)
+    let stream: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < noise_len {
+        let b: u8 = draw_byte(mut t)
+        // Avoid accidental valid short V1/V2 frames inside noise by masking STX bytes occasionally
+        let safe_b: u8 = if b == MAVLINK_STX_V1 || b == MAVLINK_STX_V2 { 0x5Au8 } else { b }
+        stream.push_byte(safe_b)
+        i += 1u64
+    }
+    let st: SystemTime = SystemTime { time_unix_usec: draw_u64(mut t), time_boot_ms: draw_u32(mut t) }
+    let w: MavlinkWriter = MavlinkWriter.new()
+    let _ = w.write_common(.V2, draw_byte(mut t), 1u8, 1u8, .SystemTime(st))?
+    stream.push_bytes(w.as_bytes())
+
+    let it: MavlinkFrameIter = MavlinkFrameIter.new_resync(stream.view_of())
+    let .Some(frame) = it.next_common()? else { assert false; return }
+    assert CommonMessage.decode_frame(frame)? == .SystemTime(st)
+    assert it.next_common()?.is_none()
+}
+
+// ---------------------------------------------------------------------------
+// 3. Zero-Trap Fuzz Tests (`std.Tape`)
+// ---------------------------------------------------------------------------
+
+test "fuzz_parse_and_resync_never_trap" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let len: u64 = t.pick(96u64)
+    let raw: [u8; 96] = [0u8; 96]
+    let i: u64 = 0u64
+    while i < len {
+        raw[i] = draw_byte(mut t)
+        i += 1u64
+    }
+    let slice: [u8] = raw[0u64..len]
+
+    let _ = try MavlinkFrameView.parse(slice)
+    let _ = try MavlinkFrameView.parse_common(slice)
+
+    let strict_it: MavlinkFrameIter = MavlinkFrameIter.new(slice)
+    let steps: u64 = 0u64
+    while steps < 32u64 {
+        let r: Result<Option<MavlinkFrameView>, MavlinkError> = try strict_it.next_raw()
+        match r {
+            .Ok(.Some(f)) => {
+                let _ = f.signature()
+                let _ = try CommonMessage.decode_frame(f)
+            },
+            .Ok(.None) => break,
+            .Err(_) => break,
+        }
+        steps += 1u64
+    }
+
+    let resync_it: MavlinkFrameIter = MavlinkFrameIter.new_resync(slice)
+    let rsteps: u64 = 0u64
+    while rsteps < 32u64 {
+        let r: Result<Option<MavlinkFrameView>, MavlinkError> = try resync_it.next_common()
+        match r {
+            .Ok(.Some(f)) => {
+                let _ = try CommonMessage.decode_frame(f)
+            },
+            .Ok(.None) => break,
+            .Err(_) => break,
+        }
+        rsteps += 1u64
+    }
+    assert strict_it.position() <= len
+    assert resync_it.position() <= len
+}
+
+test "fuzz_common_decoders_arbitrary_payload_lengths_never_trap" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let len: u64 = t.pick(72u64)
+    let buf: [u8; 72] = [0u8; 72]
+    let i: u64 = 0u64
+    while i < len {
+        buf[i] = draw_byte(mut t)
+        i += 1u64
+    }
+    let payload: [u8] = buf[0u64..len]
+    let ids: [u32; 19] = [
+        0u32, 1u32, 2u32, 4u32, 20u32, 22u32, 24u32, 27u32, 30u32, 32u32,
+        33u32, 36u32, 73u32, 74u32, 76u32, 77u32, 105u32, 147u32, 253u32,
+    ]
+    let idx: u64 = 0u64
+    while idx < 19u64 {
+        let _ = CommonMessage.decode(ids[idx], payload)?
+        idx += 1u64
+    }
+}

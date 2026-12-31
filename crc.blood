@@ -1,0 +1,101 @@
+/// MAVLink CRC-16/MCRF4XX (X.25) checksum implementation.
+///
+/// Specification:
+/// - Width: 16 bits
+/// - Polynomial: `0x1021` (reflected `0x8408`)
+/// - Initial value: `0xFFFF`
+/// - Reflect input / reflect output: `true` / `true`
+/// - Final XOR: `0x0000` (no final complement, unlike HDLC/PPP X.25 FCS)
+/// - Standard check value: `crc16_mcrf4xx("123456789") == 0x6F91`.
+namespace mavlink_wire
+
+/// Initial CRC-16/MCRF4XX accumulator value (`0xFFFF`).
+pub const CRC16_INIT: u16 = 0xFFFFu16
+
+/// 256-entry reflected lookup table for CRC-16/MCRF4XX (polynomial `0x8408`).
+priv const CRC16_MCRF4XX_TABLE: [u16; 256] = [
+    0x0000u16, 0x1189u16, 0x2312u16, 0x329Bu16, 0x4624u16, 0x57ADu16, 0x6536u16, 0x74BFu16,
+    0x8C48u16, 0x9DC1u16, 0xAF5Au16, 0xBED3u16, 0xCA6Cu16, 0xDBE5u16, 0xE97Eu16, 0xF8F7u16,
+    0x1081u16, 0x0108u16, 0x3393u16, 0x221Au16, 0x56A5u16, 0x472Cu16, 0x75B7u16, 0x643Eu16,
+    0x9CC9u16, 0x8D40u16, 0xBFDBu16, 0xAE52u16, 0xDAEDu16, 0xCB64u16, 0xF9FFu16, 0xE876u16,
+    0x2102u16, 0x308Bu16, 0x0210u16, 0x1399u16, 0x6726u16, 0x76AFu16, 0x4434u16, 0x55BDu16,
+    0xAD4Au16, 0xBCC3u16, 0x8E58u16, 0x9FD1u16, 0xEB6Eu16, 0xFAE7u16, 0xC87Cu16, 0xD9F5u16,
+    0x3183u16, 0x200Au16, 0x1291u16, 0x0318u16, 0x77A7u16, 0x662Eu16, 0x54B5u16, 0x453Cu16,
+    0xBDCBu16, 0xAC42u16, 0x9ED9u16, 0x8F50u16, 0xFBEFu16, 0xEA66u16, 0xD8FDu16, 0xC974u16,
+    0x4204u16, 0x538Du16, 0x6116u16, 0x709Fu16, 0x0420u16, 0x15A9u16, 0x2732u16, 0x36BBu16,
+    0xCE4Cu16, 0xDFC5u16, 0xED5Eu16, 0xFCD7u16, 0x8868u16, 0x99E1u16, 0xAB7Au16, 0xBAF3u16,
+    0x5285u16, 0x430Cu16, 0x7197u16, 0x601Eu16, 0x14A1u16, 0x0528u16, 0x37B3u16, 0x263Au16,
+    0xDECDu16, 0xCF44u16, 0xFDDFu16, 0xEC56u16, 0x98E9u16, 0x8960u16, 0xBBFBu16, 0xAA72u16,
+    0x6306u16, 0x728Fu16, 0x4014u16, 0x519Du16, 0x2522u16, 0x34ABu16, 0x0630u16, 0x17B9u16,
+    0xEF4Eu16, 0xFEC7u16, 0xCC5Cu16, 0xDDD5u16, 0xA96Au16, 0xB8E3u16, 0x8A78u16, 0x9BF1u16,
+    0x7387u16, 0x620Eu16, 0x5095u16, 0x411Cu16, 0x35A3u16, 0x242Au16, 0x16B1u16, 0x0738u16,
+    0xFFCFu16, 0xEE46u16, 0xDCDDu16, 0xCD54u16, 0xB9EBu16, 0xA862u16, 0x9AF9u16, 0x8B70u16,
+    0x8408u16, 0x9581u16, 0xA71Au16, 0xB693u16, 0xC22Cu16, 0xD3A5u16, 0xE13Eu16, 0xF0B7u16,
+    0x0840u16, 0x19C9u16, 0x2B52u16, 0x3ADBu16, 0x4E64u16, 0x5FEDu16, 0x6D76u16, 0x7CFFu16,
+    0x9489u16, 0x8500u16, 0xB79Bu16, 0xA612u16, 0xD2ADu16, 0xC324u16, 0xF1BFu16, 0xE036u16,
+    0x18C1u16, 0x0948u16, 0x3BD3u16, 0x2A5Au16, 0x5EE5u16, 0x4F6Cu16, 0x7DF7u16, 0x6C7Eu16,
+    0xA50Au16, 0xB483u16, 0x8618u16, 0x9791u16, 0xE32Eu16, 0xF2A7u16, 0xC03Cu16, 0xD1B5u16,
+    0x2942u16, 0x38CBu16, 0x0A50u16, 0x1BD9u16, 0x6F66u16, 0x7EEFu16, 0x4C74u16, 0x5DFDu16,
+    0xB58Bu16, 0xA402u16, 0x9699u16, 0x8710u16, 0xF3AFu16, 0xE226u16, 0xD0BDu16, 0xC134u16,
+    0x39C3u16, 0x284Au16, 0x1AD1u16, 0x0B58u16, 0x7FE7u16, 0x6E6Eu16, 0x5CF5u16, 0x4D7Cu16,
+    0xC60Cu16, 0xD785u16, 0xE51Eu16, 0xF497u16, 0x8028u16, 0x91A1u16, 0xA33Au16, 0xB2B3u16,
+    0x4A44u16, 0x5BCDu16, 0x6956u16, 0x78DFu16, 0x0C60u16, 0x1DE9u16, 0x2F72u16, 0x3EFBu16,
+    0xD68Du16, 0xC704u16, 0xF59Fu16, 0xE416u16, 0x90A9u16, 0x8120u16, 0xB3BBu16, 0xA232u16,
+    0x5AC5u16, 0x4B4Cu16, 0x79D7u16, 0x685Eu16, 0x1CE1u16, 0x0D68u16, 0x3FF3u16, 0x2E7Au16,
+    0xE70Eu16, 0xF687u16, 0xC41Cu16, 0xD595u16, 0xA12Au16, 0xB0A3u16, 0x8238u16, 0x93B1u16,
+    0x6B46u16, 0x7ACFu16, 0x4854u16, 0x59DDu16, 0x2D62u16, 0x3CEBu16, 0x0E70u16, 0x1FF9u16,
+    0xF78Fu16, 0xE606u16, 0xD49Du16, 0xC514u16, 0xB1ABu16, 0xA022u16, 0x92B9u16, 0x8330u16,
+    0x7BC7u16, 0x6A4Eu16, 0x58D5u16, 0x495Cu16, 0x3DE3u16, 0x2C6Au16, 0x1EF1u16, 0x0F78u16,
+]
+
+/// Update a running CRC-16/MCRF4XX accumulator with a single byte.
+@inline(always)
+@overflow(wrap)
+pub fn crc16_mcrf4xx_step(crc: u16, byte: u8) -> u16 {
+    let idx: u64 = ((crc ^ byte.to_u16()) & 0x00FFu16).to_u64()
+    (crc >> 8u16) ^ CRC16_MCRF4XX_TABLE[idx]
+}
+
+/// Update a running CRC-16/MCRF4XX accumulator over every byte in `data`.
+@overflow(wrap)
+pub fn crc16_mcrf4xx_update(crc0: u16, data: [u8]) -> u16 {
+    let crc: u16 = crc0
+    let n: u64 = data.len()
+    let i: u64 = 0u64
+    while i + 4u64 <= n {
+        crc = crc16_mcrf4xx_step(crc, data[i])
+        crc = crc16_mcrf4xx_step(crc, data[i + 1u64])
+        crc = crc16_mcrf4xx_step(crc, data[i + 2u64])
+        crc = crc16_mcrf4xx_step(crc, data[i + 3u64])
+        i += 4u64
+    }
+    while i < n {
+        crc = crc16_mcrf4xx_step(crc, data[i])
+        i += 1u64
+    }
+    crc
+}
+
+/// Compute the MAVLink CRC-16/MCRF4XX checksum of `data` (starting from `0xFFFF`).
+///
+/// Standard check vector: `crc16_mcrf4xx("123456789") == 0x6F91`.
+@inline(always)
+pub fn crc16_mcrf4xx(data: [u8]) -> u16 {
+    crc16_mcrf4xx_update(CRC16_INIT, data)
+}
+
+/// Compute the MAVLink frame checksum across `header_and_payload` followed by `crc_extra`.
+@inline(always)
+pub fn crc16_mcrf4xx_with_extra(header_and_payload: [u8], crc_extra: u8) -> u16 {
+    let crc: u16 = crc16_mcrf4xx_update(CRC16_INIT, header_and_payload)
+    crc16_mcrf4xx_step(crc, crc_extra)
+}
+
+/// Fold a CRC-16/MCRF4XX value over canonical MAVLink XML field descriptor bytes
+/// into the 8-bit `CRC_EXTRA` seed: `(crc & 0xFF) ^ (crc >> 8)`.
+@inline(always)
+@overflow(wrap)
+pub fn compute_crc_extra_signature(descriptor: [u8]) -> u8 {
+    let crc: u16 = crc16_mcrf4xx(descriptor)
+    ((crc & 0x00FFu16) ^ (crc >> 8u16)).to_u8()
+}

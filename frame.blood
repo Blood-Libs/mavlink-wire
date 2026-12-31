@@ -1,0 +1,533 @@
+/// MAVLink v1 (`0xFE`) and v2 (`0xFD`) binary frame views, zero-truncation helpers,
+/// SHA-256_48 packet signing verification (`IFLAG_SIGNED = 0x01`), and zero-allocation
+/// strict / SIMD-resync frame stream iteration.
+namespace mavlink_wire
+
+/// Start-of-frame marker byte for MAVLink v1.0 (`0xFE`).
+pub const MAVLINK_STX_V1: u8 = 0xFEu8
+
+/// Start-of-frame marker byte for MAVLink v2.0 (`0xFD`).
+pub const MAVLINK_STX_V2: u8 = 0xFDu8
+
+/// MAVLink v2 incompatibility flag indicating a 13-byte SHA-256_48 signature trailer.
+pub const IFLAG_SIGNED: u8 = 0x01u8
+
+/// Supported MAVLink v2 incompatibility flag mask (`IFLAG_SIGNED`).
+pub const SUPPORTED_IFLAGS: u8 = IFLAG_SIGNED
+
+/// Total header length including STX for MAVLink v1 (`STX + len + seq + sysid + compid + msgid`).
+pub const V1_HEADER_LEN: u64 = 6u64
+
+/// Total header length including STX for MAVLink v2
+/// (`STX + len + incompat + compat + seq + sysid + compid + msgid[3]`).
+pub const V2_HEADER_LEN: u64 = 10u64
+
+/// Wire size of the 16-bit little-endian CRC-16/MCRF4XX checksum.
+pub const CHECKSUM_LEN: u64 = 2u64
+
+/// Wire size of the MAVLink v2 signature trailer (`1B link_id + 6B timestamp + 6B signature`).
+pub const SIGNATURE_LEN: u64 = 13u64
+
+/// Wire size of the SHA-256_48 signature tag inside the 13-byte trailer.
+pub const SIGNATURE_TAG_LEN: u64 = 6u64
+
+/// Required secret key length in bytes for MAVLink v2 packet signing.
+pub const SIGNATURE_KEY_LEN: u64 = 32u64
+
+/// Maximum payload length representable by the 8-bit `len` field.
+pub const MAX_PAYLOAD_LEN: u64 = 255u64
+
+/// Maximum MAVLink v1 wire frame size (`6 + 255 + 2 = 263`).
+pub const MAX_V1_FRAME_LEN: u64 = 263u64
+
+/// Maximum MAVLink v2 wire frame size (`10 + 255 + 2 + 13 = 280`).
+pub const MAX_V2_FRAME_LEN: u64 = 280u64
+
+/// MAVLink v2 signing epoch offset in Unix seconds (`2015-01-01T00:00:00Z`).
+pub const MAVLINK_SIGNING_EPOCH_OFFSET_SEC: u64 = 1420070400u64
+
+/// MAVLink wire protocol version.
+@derive(Copy, Eq, Show)
+pub enum MavlinkVersion {
+    /// MAVLink v1.0 (`0xFE`, 6-byte header, 8-bit message ID, no extensions or signing).
+    V1
+    /// MAVLink v2.0 (`0xFD`, 10-byte header, 24-bit message ID, zero-truncation, extensions, signing).
+    V2
+}
+
+/// Return the start-of-frame STX byte (`0xFE` for V1, `0xFD` for V2).
+@inline(always)
+pub fn MavlinkVersion.stx(v: MavlinkVersion) -> u8 {
+    match v {
+        .V1 => MAVLINK_STX_V1,
+        .V2 => MAVLINK_STX_V2,
+    }
+}
+
+/// Return the wire header size in bytes (including STX).
+@inline(always)
+pub fn MavlinkVersion.header_len(v: MavlinkVersion) -> u64 {
+    match v {
+        .V1 => V1_HEADER_LEN,
+        .V2 => V2_HEADER_LEN,
+    }
+}
+
+/// Return the numeric version identifier (`1` or `2`).
+@inline(always)
+pub fn MavlinkVersion.to_u8(v: MavlinkVersion) -> u8 {
+    match v {
+        .V1 => 1u8,
+        .V2 => 2u8,
+    }
+}
+
+/// Parsed MAVLink v1 or v2 packet header.
+@derive(Copy, Eq, Show)
+pub struct MavlinkHeader {
+    /// Wire protocol version (`V1` or `V2`).
+    pub version: MavlinkVersion
+    /// Packet sequence counter (`0..=255`).
+    pub seq: u8
+    /// Sender system ID (`0..=255`).
+    pub system_id: u8
+    /// Sender component ID (`0..=255`).
+    pub component_id: u8
+    /// 8-bit (V1) or 24-bit (V2) message ID.
+    pub message_id: u32
+    /// MAVLink v2 incompatibility flags (`0` for V1).
+    pub incompat_flags: u8
+    /// MAVLink v2 compatibility flags (`0` for V1).
+    pub compat_flags: u8
+    /// Wire payload length in bytes (`0..=255`, possibly zero-truncated in V2).
+    pub payload_len: u8
+}
+
+/// Whether this frame header carries the MAVLink v2 `IFLAG_SIGNED` (`0x01`) bit.
+@inline(always)
+pub fn MavlinkHeader.is_signed(h: MavlinkHeader) -> bool {
+    match h.version {
+        .V1 => false,
+        .V2 => (h.incompat_flags & IFLAG_SIGNED) != 0u8,
+    }
+}
+
+/// Total wire header size including STX (`6` for V1, `10` for V2).
+@inline(always)
+pub fn MavlinkHeader.header_len(h: MavlinkHeader) -> u64 {
+    h.version.header_len()
+}
+
+/// Total wire frame length in bytes (`header_len + payload_len + 2 + optional 13B signature`).
+@inline(always)
+pub fn MavlinkHeader.total_frame_len(h: MavlinkHeader) -> u64 {
+    let sig_len: u64 = if h.is_signed() { SIGNATURE_LEN } else { 0u64 }
+    h.version.header_len() + h.payload_len.to_u64() + CHECKSUM_LEN + sig_len
+}
+
+/// MAVLink v2 13-byte packet signing trailer (`IFLAG_SIGNED = 0x01`).
+@derive(Copy, Eq)
+pub struct MavlinkSignature {
+    /// Channel / link identifier (`0..=255`).
+    pub link_id: u8
+    /// 48-bit little-endian timestamp in 10-microsecond ticks since `2015-01-01T00:00:00Z`.
+    pub timestamp: u64
+    /// First 6 bytes of `SHA-256(secret_key || raw[0..crc_end] || link_id || timestamp_le6)`.
+    pub signature: [u8; 6]
+}
+
+/// Zero-copy view over a single MAVLink v1 or v2 wire frame (<= 64 bytes, `@derive(Copy)`).
+@derive(Copy)
+pub struct MavlinkFrameView {
+    /// Decoded wire header metadata.
+    pub header: MavlinkHeader
+    /// Complete raw wire bytes from STX through CRC and optional 13-byte signature.
+    pub raw: [u8]
+    /// Wire payload slice (length == `header.payload_len`; may be zero-truncated in V2).
+    pub payload: [u8]
+    /// 16-bit little-endian wire checksum field.
+    pub checksum: u16
+}
+
+/// Compute the canonical MAVLink v2 zero-truncated payload length.
+///
+/// Strips trailing `0x00` bytes while always retaining at least 1 byte for non-empty payloads
+/// (even when the entire payload is zero, per the MAVLink v2 wire specification).
+@inline(always)
+pub fn v2_trimmed_payload_len(payload: [u8]) -> u64 {
+    let n: u64 = payload.len()
+    while n > 1u64 && payload[n - 1u64] == 0u8 {
+        n -= 1u64
+    }
+    n
+}
+
+/// Copy `payload` into `out[0..canonical_len]` and zero-pad any omitted trailing bytes.
+@inline(always)
+pub fn pad_payload_zeros(payload: [u8], mut out: [u8], canonical_len: u64) {
+    let n: u64 = payload.len()
+    let copy_len: u64 = if n < canonical_len { n } else { canonical_len }
+    if copy_len > 0u64 {
+        let _ = std.slice.copy_bytes(mut out[0u64..copy_len], payload[0u64..copy_len])
+    }
+    let i: u64 = copy_len
+    while i < canonical_len {
+        out[i] = 0u8
+        i += 1u64
+    }
+}
+
+/// Decode a 48-bit little-endian unsigned timestamp from `bytes[at..at + 6]`.
+@inline(always)
+@overflow(wrap)
+priv fn load_u48_le(bytes: [u8], at: u64) -> u64 {
+    let lo: u64 = std.bytes.load_u32_le(bytes, at).to_u64()
+    let hi: u64 = std.bytes.load_u16_le(bytes, at + 4u64).to_u64()
+    lo | (hi << 32u64)
+}
+
+/// Parse a single MAVLink v1 or v2 frame at the start of `bytes` without verifying dialect CRC.
+///
+/// Validates STX (`0xFE` or `0xFD`), MAVLink v2 incompatibility flags (`incompat_flags & ~0x01 == 0`),
+/// and complete frame length (including optional 13-byte signature block).
+pub fn MavlinkFrameView.parse(bytes: [u8]) -> MavlinkFrameView fails { MavlinkError } {
+    let avail: u64 = bytes.len()
+    if avail == 0u64 {
+        fail MavlinkError.Truncated { needed: V1_HEADER_LEN + CHECKSUM_LEN, available: 0u64 }
+    }
+    let stx: u8 = bytes[0u64]
+    if stx == MAVLINK_STX_V1 {
+        if avail < V1_HEADER_LEN + CHECKSUM_LEN {
+            fail MavlinkError.Truncated { needed: V1_HEADER_LEN + CHECKSUM_LEN, available: avail }
+        }
+        let plen: u8 = bytes[1u64]
+        let plen_u64: u64 = plen.to_u64()
+        let crc_off: u64 = V1_HEADER_LEN + plen_u64
+        let total_len: u64 = crc_off + CHECKSUM_LEN
+        if avail < total_len {
+            fail MavlinkError.Truncated { needed: total_len, available: avail }
+        }
+        let hdr: MavlinkHeader = MavlinkHeader {
+            version: .V1,
+            seq: bytes[2u64],
+            system_id: bytes[3u64],
+            component_id: bytes[4u64],
+            message_id: bytes[5u64].to_u32(),
+            incompat_flags: 0u8,
+            compat_flags: 0u8,
+            payload_len: plen,
+        }
+        let crc: u16 = std.bytes.load_u16_le(bytes, crc_off)
+        return MavlinkFrameView {
+            header: hdr,
+            raw: bytes[0u64..total_len],
+            payload: bytes[V1_HEADER_LEN..crc_off],
+            checksum: crc,
+        }
+    }
+    if stx == MAVLINK_STX_V2 {
+        if avail < V2_HEADER_LEN + CHECKSUM_LEN {
+            fail MavlinkError.Truncated { needed: V2_HEADER_LEN + CHECKSUM_LEN, available: avail }
+        }
+        let plen: u8 = bytes[1u64]
+        let incompat: u8 = bytes[2u64]
+        if (incompat & ~SUPPORTED_IFLAGS) != 0u8 {
+            fail MavlinkError.UnsupportedIncompatFlags { flags: incompat }
+        }
+        let signed: bool = (incompat & IFLAG_SIGNED) != 0u8
+        let plen_u64: u64 = plen.to_u64()
+        let crc_off: u64 = V2_HEADER_LEN + plen_u64
+        let sig_off: u64 = crc_off + CHECKSUM_LEN
+        let total_len: u64 = if signed { sig_off + SIGNATURE_LEN } else { sig_off }
+        if avail < total_len {
+            fail MavlinkError.Truncated { needed: total_len, available: avail }
+        }
+        let msgid: u32 = std.bytes.load_u24_le(bytes, 7u64)
+        let hdr: MavlinkHeader = MavlinkHeader {
+            version: .V2,
+            seq: bytes[4u64],
+            system_id: bytes[5u64],
+            component_id: bytes[6u64],
+            message_id: msgid,
+            incompat_flags: incompat,
+            compat_flags: bytes[3u64],
+            payload_len: plen,
+        }
+        let crc: u16 = std.bytes.load_u16_le(bytes, crc_off)
+        return MavlinkFrameView {
+            header: hdr,
+            raw: bytes[0u64..total_len],
+            payload: bytes[V2_HEADER_LEN..crc_off],
+            checksum: crc,
+        }
+    }
+    fail MavlinkError.BadMagic { found: stx }
+}
+
+/// Compute the expected CRC-16/MCRF4XX checksum for this frame using the supplied `crc_extra` byte.
+@inline(always)
+pub fn MavlinkFrameView.computed_crc(f: MavlinkFrameView, crc_extra: u8) -> u16 {
+    let crc_end: u64 = f.header.header_len() + f.header.payload_len.to_u64()
+    crc16_mcrf4xx_with_extra(f.raw[1u64..crc_end], crc_extra)
+}
+
+/// Return `true` iff the frame's wire checksum matches CRC-16/MCRF4XX with `crc_extra`.
+@inline(always)
+pub fn MavlinkFrameView.verify_crc(f: MavlinkFrameView, crc_extra: u8) -> bool {
+    f.computed_crc(crc_extra) == f.checksum
+}
+
+/// Return `true` iff the message ID is in the built-in `common` dialect and its CRC matches.
+@inline(always)
+pub fn MavlinkFrameView.verify_crc_common(f: MavlinkFrameView) -> bool {
+    let .Some(extra) = crc_extra_common(f.header.message_id) else {
+        return false
+    }
+    f.verify_crc(extra)
+}
+
+/// Return `true` iff this frame is a signed MAVLink v2 packet.
+@inline(always)
+pub fn MavlinkFrameView.is_signed(f: MavlinkFrameView) -> bool {
+    f.header.is_signed()
+}
+
+/// Total wire length of this frame in bytes.
+@inline(always)
+pub fn MavlinkFrameView.wire_len(f: MavlinkFrameView) -> u64 {
+    f.raw.len()
+}
+
+/// Parse a MAVLink frame and verify its CRC-16/MCRF4XX against the caller-supplied `crc_extra`.
+pub fn MavlinkFrameView.parse_and_verify(bytes: [u8], crc_extra: u8) -> MavlinkFrameView fails { MavlinkError } {
+    let frame: MavlinkFrameView = MavlinkFrameView.parse(bytes)?
+    let actual: u16 = frame.computed_crc(crc_extra)
+    if actual != frame.checksum {
+        fail MavlinkError.BadChecksum { expected: frame.checksum, actual: actual }
+    }
+    frame
+}
+
+/// Parse a MAVLink frame, look up `crc_extra_common(msgid)`, and verify its CRC-16/MCRF4XX.
+pub fn MavlinkFrameView.parse_common(bytes: [u8]) -> MavlinkFrameView fails { MavlinkError } {
+    let frame: MavlinkFrameView = MavlinkFrameView.parse(bytes)?
+    let .Some(extra) = crc_extra_common(frame.header.message_id) else {
+        fail MavlinkError.UnknownMessageId { msgid: frame.header.message_id }
+    }
+    let actual: u16 = frame.computed_crc(extra)
+    if actual != frame.checksum {
+        fail MavlinkError.BadChecksum { expected: frame.checksum, actual: actual }
+    }
+    frame
+}
+
+/// Compute the 6-byte MAVLink v2 SHA-256_48 signature for a signed frame using a 32-byte `secret_key`.
+///
+/// Computes `SHA-256(secret_key || raw[0 .. raw.len() - 6])[0..6]`, which covers:
+/// `secret_key || STX(0xFD) || header || payload || crc[2] || link_id[1] || timestamp[6]`.
+pub fn MavlinkFrameView.compute_signature(f: MavlinkFrameView, secret_key: [u8]) -> [u8; 6] fails { MavlinkError } {
+    if secret_key.len() != SIGNATURE_KEY_LEN {
+        fail MavlinkError.InvalidKeyLength { len: secret_key.len() }
+    }
+    if !f.header.is_signed() || f.raw.len() < V2_HEADER_LEN + CHECKSUM_LEN + SIGNATURE_LEN {
+        fail MavlinkError.BadSignature
+    }
+    let signed_prefix_len: u64 = f.raw.len() - SIGNATURE_TAG_LEN
+    let h: std.crypto.Sha256 = std.crypto.Sha256.new()
+    h.update(secret_key)
+    h.update(f.raw[0u64..signed_prefix_len])
+    let digest: [u8; 32] = h.finish()
+    [digest[0u64], digest[1u64], digest[2u64], digest[3u64], digest[4u64], digest[5u64]]
+}
+
+/// Return the optional 13-byte MAVLink v2 signature block when `IFLAG_SIGNED` is set.
+@inline(always)
+pub fn MavlinkFrameView.signature(f: MavlinkFrameView) -> Option<MavlinkSignature> {
+    if !f.header.is_signed() {
+        return .None
+    }
+    let total: u64 = f.raw.len()
+    if total < V2_HEADER_LEN + CHECKSUM_LEN + SIGNATURE_LEN {
+        return .None
+    }
+    let sig_off: u64 = total - SIGNATURE_LEN
+    let tag: [u8; 6] = [
+        f.raw[sig_off + 7u64],
+        f.raw[sig_off + 8u64],
+        f.raw[sig_off + 9u64],
+        f.raw[sig_off + 10u64],
+        f.raw[sig_off + 11u64],
+        f.raw[sig_off + 12u64],
+    ]
+    .Some(MavlinkSignature {
+        link_id: f.raw[sig_off],
+        timestamp: load_u48_le(f.raw, sig_off + 1u64),
+        signature: tag,
+    })
+}
+
+/// Verify a signed MAVLink v2 frame's SHA-256_48 signature in constant time.
+///
+/// Fails with `MavlinkError.InvalidKeyLength` if `secret_key.len() != 32`, or
+/// `MavlinkError.BadSignature` if the frame is unsigned or the 6-byte tag mismatches.
+pub fn MavlinkFrameView.verify_signature(f: MavlinkFrameView, secret_key: [u8]) -> () fails { MavlinkError } {
+    let .Some(sig) = f.signature() else {
+        fail MavlinkError.BadSignature
+    }
+    let expected: [u8; 6] = f.compute_signature(secret_key)?
+    let diff: u8 = (expected[0u64] ^ sig.signature[0u64])
+        | (expected[1u64] ^ sig.signature[1u64])
+        | (expected[2u64] ^ sig.signature[2u64])
+        | (expected[3u64] ^ sig.signature[3u64])
+        | (expected[4u64] ^ sig.signature[4u64])
+        | (expected[5u64] ^ sig.signature[5u64])
+    if diff != 0u8 {
+        fail MavlinkError.BadSignature
+    }
+    ()
+}
+
+/// Zero-allocation iterator over a stream of MAVLink v1 and v2 wire frames.
+///
+/// Supports strict contiguous framing (`MavlinkFrameIter.new`) and automatic
+/// SIMD-accelerated resynchronization over noisy streams (`MavlinkFrameIter.new_resync`).
+@derive(Copy)
+pub struct MavlinkFrameIter {
+    priv data: [u8]
+    priv pos: u64
+    priv resync: bool
+}
+
+/// Create a strict frame iterator (expects back-to-back valid MAVLink frames with no noise).
+@inline(always)
+pub fn MavlinkFrameIter.new(data: [u8]) -> MavlinkFrameIter {
+    MavlinkFrameIter { data: data, pos: 0u64, resync: false }
+}
+
+/// Create a resynchronizing frame iterator that scans past noise, fake STX markers,
+/// unknown `incompat_flags`, and corrupt CRC candidates using `std.bytes.find_byte2`.
+@inline(always)
+pub fn MavlinkFrameIter.new_resync(data: [u8]) -> MavlinkFrameIter {
+    MavlinkFrameIter { data: data, pos: 0u64, resync: true }
+}
+
+/// Current byte offset into the underlying stream slice.
+@inline(always)
+pub fn MavlinkFrameIter.position(it: MavlinkFrameIter) -> u64 {
+    it.pos
+}
+
+/// Remaining unconsumed bytes in the underlying stream slice.
+@inline(always)
+pub fn MavlinkFrameIter.remaining(it: MavlinkFrameIter) -> [u8] {
+    it.data[it.pos..it.data.len()]
+}
+
+/// Yield the next framed packet without verifying dialect `CRC_EXTRA` (strict framing).
+pub fn MavlinkFrameIter.next_raw(mut it: MavlinkFrameIter) -> Option<MavlinkFrameView> fails { MavlinkError } {
+    let total: u64 = it.data.len()
+    if it.pos >= total {
+        return .None
+    }
+    if !it.resync {
+        let frame: MavlinkFrameView = MavlinkFrameView.parse(it.data[it.pos..total])?
+        it.pos += frame.raw.len()
+        return .Some(frame)
+    }
+    while it.pos < total {
+        let stx_pos: u64 = std.bytes.find_byte2(it.data, it.pos, total, MAVLINK_STX_V1, MAVLINK_STX_V2)
+        if stx_pos >= total {
+            it.pos = total
+            return .None
+        }
+        let res: Result<MavlinkFrameView, MavlinkError> = try MavlinkFrameView.parse(it.data[stx_pos..total])
+        match res {
+            .Ok(frame) => {
+                it.pos = stx_pos + frame.raw.len()
+                return .Some(frame)
+            },
+            .Err(MavlinkError.Truncated { .. }) => {
+                it.pos = stx_pos + 1u64
+            },
+            .Err(_) => {
+                it.pos = stx_pos + 1u64
+            },
+        }
+    }
+    .None
+}
+
+/// Yield the next CRC-validated `common` dialect frame.
+///
+/// In strict mode, fails immediately on bad magic, truncation, unknown message ID,
+/// unsupported incompatibility flags, or bad CRC.
+/// In resync mode, skips noise and invalid candidates byte-by-byte until a valid
+/// CRC-verified `common` frame is found or the stream reaches EOF.
+pub fn MavlinkFrameIter.next_common(mut it: MavlinkFrameIter) -> Option<MavlinkFrameView> fails { MavlinkError } {
+    let total: u64 = it.data.len()
+    if it.pos >= total {
+        return .None
+    }
+    if !it.resync {
+        let frame: MavlinkFrameView = MavlinkFrameView.parse_common(it.data[it.pos..total])?
+        it.pos += frame.raw.len()
+        return .Some(frame)
+    }
+    while it.pos < total {
+        let stx_pos: u64 = if it.data[it.pos] == MAVLINK_STX_V1 || it.data[it.pos] == MAVLINK_STX_V2 {
+            it.pos
+        } else {
+            std.bytes.find_byte2(it.data, it.pos, total, MAVLINK_STX_V1, MAVLINK_STX_V2)
+        }
+        if stx_pos >= total {
+            it.pos = total
+            return .None
+        }
+        let parsed: Result<MavlinkFrameView, MavlinkError> = try MavlinkFrameView.parse_common(it.data[stx_pos..total])
+        match parsed {
+            .Ok(frame) => {
+                it.pos = stx_pos + frame.raw.len()
+                return .Some(frame)
+            },
+            .Err(_) => {
+                it.pos = stx_pos + 1u64
+            },
+        }
+    }
+    .None
+}
+
+/// Yield the next frame verified against a fixed caller-supplied `crc_extra` byte.
+pub fn MavlinkFrameIter.next_with_crc(mut it: MavlinkFrameIter, crc_extra: u8) -> Option<MavlinkFrameView> fails { MavlinkError } {
+    let total: u64 = it.data.len()
+    if it.pos >= total {
+        return .None
+    }
+    if !it.resync {
+        let frame: MavlinkFrameView = MavlinkFrameView.parse_and_verify(it.data[it.pos..total], crc_extra)?
+        it.pos += frame.raw.len()
+        return .Some(frame)
+    }
+    while it.pos < total {
+        let stx_pos: u64 = if it.data[it.pos] == MAVLINK_STX_V1 || it.data[it.pos] == MAVLINK_STX_V2 {
+            it.pos
+        } else {
+            std.bytes.find_byte2(it.data, it.pos, total, MAVLINK_STX_V1, MAVLINK_STX_V2)
+        }
+        if stx_pos >= total {
+            it.pos = total
+            return .None
+        }
+        let parsed: Result<MavlinkFrameView, MavlinkError> = try MavlinkFrameView.parse_and_verify(it.data[stx_pos..total], crc_extra)
+        match parsed {
+            .Ok(frame) => {
+                it.pos = stx_pos + frame.raw.len()
+                return .Some(frame)
+            },
+            .Err(_) => {
+                it.pos = stx_pos + 1u64
+            },
+        }
+    }
+    .None
+}

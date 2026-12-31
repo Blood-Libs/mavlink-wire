@@ -1,0 +1,921 @@
+/// Unit, wire-vector, CRC-16/MCRF4XX, MAVLink v1 & v2 framing, zero-truncation,
+/// SHA-256 packet signing, resync stream, error handling, and all-19-message
+/// round-trip tests for `mavlink_wire`.
+namespace mavlink_wire
+
+// ---------------------------------------------------------------------------
+// Shared Official Wire Vectors (verified against `mavlink` 0.21.1 / c_library_v2)
+// ---------------------------------------------------------------------------
+
+priv const TEST_SECRET_KEY: [u8; 32] = [
+    0x00u8, 0x01u8, 0xf2u8, 0xe3u8, 0xd4u8, 0xc5u8, 0xb6u8, 0xa7u8,
+    0x98u8, 0x00u8, 0x70u8, 0x76u8, 0x34u8, 0x32u8, 0x00u8, 0x16u8,
+    0x22u8, 0x42u8, 0x00u8, 0xccu8, 0xffu8, 0x7au8, 0x00u8, 0x52u8,
+    0x75u8, 0x73u8, 0x74u8, 0x00u8, 0x4du8, 0x41u8, 0x56u8, 0xb3u8,
+]
+
+priv const VEC_HEARTBEAT_V1: [u8; 17] = [
+    0xFEu8, 0x09u8, 239u8, 1u8, 2u8, 0x00u8,
+    0x05u8, 0x00u8, 0x00u8, 0x00u8, 0x02u8, 0x03u8, 0x59u8, 0x03u8, 0x03u8,
+    0x1Fu8, 0x50u8,
+]
+
+priv const VEC_HEARTBEAT_V2: [u8; 21] = [
+    0xFDu8, 0x09u8, 0x00u8, 0x00u8, 239u8, 1u8, 2u8, 0x00u8, 0x00u8, 0x00u8,
+    0x05u8, 0x00u8, 0x00u8, 0x00u8, 0x02u8, 0x03u8, 0x59u8, 0x03u8, 0x03u8,
+    46u8, 115u8,
+]
+
+priv const VEC_HEARTBEAT_SIGNED: [u8; 34] = [
+    0xFDu8, 0x09u8, 0x01u8, 0x00u8, 239u8, 1u8, 2u8, 0x00u8, 0x00u8, 0x00u8,
+    0x05u8, 0x00u8, 0x00u8, 0x00u8, 0x02u8, 0x03u8, 0x59u8, 0x03u8, 0x03u8,
+    0xC9u8, 0x8Bu8,
+    0x00u8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8,
+    0x27u8, 0x18u8, 0xB1u8, 0x68u8, 0xCCu8, 0xF5u8,
+]
+
+priv const VEC_COMMAND_LONG_TRUNCATED_V2: [u8; 42] = [
+    0xFDu8, 30u8, 0u8, 0u8, 0u8, 0u8, 50u8, 76u8, 0u8, 0u8,
+    0u8, 0u8, 230u8, 66u8, 0u8, 64u8, 156u8, 69u8, 0u8, 0u8,
+    0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+    0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 255u8, 1u8,
+    188u8, 195u8,
+]
+
+priv const VEC_PARAM_VALUE_BAT1: [u8; 37] = [
+    0xFDu8, 0x19u8, 0x00u8, 0x00u8, 0x5Au8, 0x01u8, 0x01u8, 0x16u8, 0x00u8, 0x00u8,
+    0x00u8, 0x00u8, 0x80u8, 0xBFu8, 0xF5u8, 0x03u8, 0x04u8, 0x00u8,
+    0x42u8, 0x41u8, 0x54u8, 0x31u8, 0x5Fu8, 0x52u8, 0x5Fu8, 0x49u8,
+    0x4Eu8, 0x54u8, 0x45u8, 0x52u8, 0x4Eu8, 0x41u8, 0x4Cu8, 0x00u8,
+    0x09u8, 0xD4u8, 0x14u8,
+]
+
+priv const VEC_PARAM_VALUE_HASH_CHECK: [u8; 37] = [
+    0xFDu8, 0x19u8, 0x00u8, 0x00u8, 0xEDu8, 0x01u8, 0x01u8, 0x16u8, 0x00u8, 0x00u8,
+    0x52u8, 0x53u8, 0x89u8, 0x84u8, 0xF5u8, 0x03u8, 0xFFu8, 0xFFu8,
+    0x5Fu8, 0x48u8, 0x41u8, 0x53u8, 0x48u8, 0x5Fu8, 0x43u8, 0x48u8,
+    0x45u8, 0x43u8, 0x4Bu8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8,
+    0x05u8, 0x87u8, 0x87u8,
+]
+
+priv fn make_fixed16(s: str) -> [u8; 16] {
+    let out: [u8; 16] = [0u8; 16]
+    let raw: Vec<u8> = std.bytes.of_str(s)
+    let n: u64 = if raw.len() < 16u64 { raw.len() } else { 16u64 }
+    let i: u64 = 0u64
+    while i < n {
+        out[i] = raw[i]
+        i += 1u64
+    }
+    out
+}
+
+priv fn make_fixed50(s: str) -> [u8; 50] {
+    let out: [u8; 50] = [0u8; 50]
+    let raw: Vec<u8> = std.bytes.of_str(s)
+    let n: u64 = if raw.len() < 50u64 { raw.len() } else { 50u64 }
+    let i: u64 = 0u64
+    while i < n {
+        out[i] = raw[i]
+        i += 1u64
+    }
+    out
+}
+
+priv fn roundtrip_common_msg(ver: MavlinkVersion, seq: u8, sys: u8, comp: u8, msg: CommonMessage) -> CommonMessage fails { MavlinkError } {
+    let buf: [u8; 280] = [0u8; 280]
+    let w: SliceMavlinkWriter = SliceMavlinkWriter.new()
+    let written: u64 = w.write_common(mut buf, ver, seq, sys, comp, msg)?
+    assert written == w.written_len()
+    let frame: MavlinkFrameView = MavlinkFrameView.parse_common(buf[0u64..written])?
+    assert frame.header.version == ver
+    assert frame.header.seq == seq
+    assert frame.header.system_id == sys
+    assert frame.header.component_id == comp
+    assert frame.header.message_id == msg.message_id()
+    assert frame.wire_len() == written
+    CommonMessage.decode_frame(frame)?
+}
+
+// ---------------------------------------------------------------------------
+// 1. CRC-16/MCRF4XX & CRC_EXTRA Vector Tests
+// ---------------------------------------------------------------------------
+
+test "crc16_mcrf4xx_standard_check_vector" {
+    let check_bytes: [u8; 9] = [0x31u8, 0x32u8, 0x33u8, 0x34u8, 0x35u8, 0x36u8, 0x37u8, 0x38u8, 0x39u8]
+    assert crc16_mcrf4xx(check_bytes) == 0x6F91u16
+    assert crc16_mcrf4xx([]) == CRC16_INIT
+}
+
+test "crc16_mcrf4xx_incremental_matches_bulk" {
+    let msg: [u8; 15] = [
+        0x09u8, 0x00u8, 0x00u8, 239u8, 1u8, 2u8, 0x00u8, 0x00u8, 0x00u8,
+        0x05u8, 0x00u8, 0x00u8, 0x00u8, 0x02u8, 0x03u8,
+    ]
+    let bulk: u16 = crc16_mcrf4xx_with_extra(msg, CRC_EXTRA_HEARTBEAT)
+    let split: u16 = CRC16_INIT
+    split = crc16_mcrf4xx_update(split, msg[0u64..5u64])
+    split = crc16_mcrf4xx_update(split, msg[5u64..12u64])
+    split = crc16_mcrf4xx_update(split, msg[12u64..15u64])
+    split = crc16_mcrf4xx_step(split, CRC_EXTRA_HEARTBEAT)
+    assert bulk == split
+}
+
+test "crc_extra_signature_matches_official_xml_descriptors" {
+    // HEARTBEAT: "HEARTBEAT uint32_t custom_mode uint8_t type uint8_t autopilot uint8_t base_mode uint8_t system_status uint8_t mavlink_version "
+    let hb_desc: Vec<u8> = std.bytes.of_str(
+        "HEARTBEAT uint32_t custom_mode uint8_t type uint8_t autopilot uint8_t base_mode uint8_t system_status uint8_t mavlink_version ",
+    )
+    assert compute_crc_extra_signature(hb_desc) == CRC_EXTRA_HEARTBEAT
+
+    // SYSTEM_TIME: "SYSTEM_TIME uint64_t time_unix_usec uint32_t time_boot_ms "
+    let st_desc: Vec<u8> = std.bytes.of_str("SYSTEM_TIME uint64_t time_unix_usec uint32_t time_boot_ms ")
+    assert compute_crc_extra_signature(st_desc) == CRC_EXTRA_SYSTEM_TIME
+
+    // ATTITUDE:
+    let att_desc: Vec<u8> = std.bytes.of_str(
+        "ATTITUDE uint32_t time_boot_ms float roll float pitch float yaw float rollspeed float pitchspeed float yawspeed ",
+    )
+    assert compute_crc_extra_signature(att_desc) == CRC_EXTRA_ATTITUDE
+
+    // COMMAND_ACK (only base fields contribute to CRC_EXTRA):
+    let ack_desc: Vec<u8> = std.bytes.of_str("COMMAND_ACK uint16_t command uint8_t result ")
+    assert compute_crc_extra_signature(ack_desc) == CRC_EXTRA_COMMAND_ACK
+
+    // PARAM_VALUE (includes array length byte 16 after char param_id):
+    let pv_desc: std.bytes.Bytes = std.bytes.Bytes.new()
+    pv_desc.push_str("PARAM_VALUE float param_value uint16_t param_count uint16_t param_index char param_id ")
+    pv_desc.push_byte(16u8)
+    pv_desc.push_str("uint8_t param_type ")
+    assert compute_crc_extra_signature(pv_desc.view_of()) == CRC_EXTRA_PARAM_VALUE
+
+    // STATUSTEXT (only base fields; char text[50] appends length byte 50):
+    let txt_desc: std.bytes.Bytes = std.bytes.Bytes.new()
+    txt_desc.push_str("STATUSTEXT uint8_t severity char text ")
+    txt_desc.push_byte(50u8)
+    assert compute_crc_extra_signature(txt_desc.view_of()) == CRC_EXTRA_STATUSTEXT
+}
+
+test "common_lookup_tables_consistent" {
+    let ids: [u32; 19] = [
+        0u32, 1u32, 2u32, 4u32, 20u32, 22u32, 24u32, 27u32, 30u32, 32u32,
+        33u32, 36u32, 73u32, 74u32, 76u32, 77u32, 105u32, 147u32, 253u32,
+    ]
+    let i: u64 = 0u64
+    while i < 19u64 {
+        let id: u32 = ids[i]
+        assert crc_extra_common(id).is_some()
+        let .Some(tot) = payload_len_common(id) else { assert false; return }
+        let .Some(base) = payload_base_len_common(id) else { assert false; return }
+        assert base <= tot
+        assert tot <= 64u64
+        assert message_name_common(id).is_some()
+        i += 1u64
+    }
+    assert crc_extra_common(9999u32).is_none()
+    assert payload_len_common(9999u32).is_none()
+    assert payload_base_len_common(9999u32).is_none()
+    assert message_name_common(9999u32).is_none()
+}
+
+// ---------------------------------------------------------------------------
+// 2. Official Wire Vectors (Byte-for-Byte Interop with rust-mavlink 0.21.1)
+// ---------------------------------------------------------------------------
+
+test "official_vector_heartbeat_v1_decode_and_encode" {
+    let frame: MavlinkFrameView = MavlinkFrameView.parse_common(VEC_HEARTBEAT_V1)?
+    assert frame.header.version == .V1
+    assert frame.header.seq == 239u8
+    assert frame.header.system_id == 1u8
+    assert frame.header.component_id == 2u8
+    assert frame.header.message_id == MSG_HEARTBEAT
+    assert frame.header.payload_len == 9u8
+    assert !frame.is_signed()
+    assert frame.signature().is_none()
+    assert frame.verify_crc_common()
+
+    let msg: CommonMessage = CommonMessage.decode_frame(frame)?
+    let .Heartbeat(hb) = msg else { assert false; return }
+    assert hb.custom_mode == 5u32
+    assert hb.mav_type == MAV_TYPE_QUADROTOR
+    assert hb.autopilot == MAV_AUTOPILOT_ARDUPILOTMEGA
+    assert hb.base_mode == 0x59u8
+    assert hb.system_status == MAV_STATE_STANDBY
+    assert hb.mavlink_version == 3u8
+
+    let out: [u8; 64] = [0u8; 64]
+    let w: SliceMavlinkWriter = SliceMavlinkWriter.new()
+    let n: u64 = w.write_common(mut out, .V1, 239u8, 1u8, 2u8, msg)?
+    assert n == 17u64
+    assert std.bytes.eq(out[0u64..n], VEC_HEARTBEAT_V1)
+}
+
+test "official_vector_heartbeat_v2_decode_and_encode" {
+    let frame: MavlinkFrameView = MavlinkFrameView.parse_common(VEC_HEARTBEAT_V2)?
+    assert frame.header.version == .V2
+    assert frame.header.seq == 239u8
+    assert frame.header.system_id == 1u8
+    assert frame.header.component_id == 2u8
+    assert frame.header.message_id == MSG_HEARTBEAT
+    assert frame.header.incompat_flags == 0u8
+    assert frame.header.compat_flags == 0u8
+    assert frame.verify_crc_common()
+
+    let msg: CommonMessage = CommonMessage.decode_frame(frame)?
+    let out: [u8; 64] = [0u8; 64]
+    let w: SliceMavlinkWriter = SliceMavlinkWriter.new()
+    let n: u64 = w.write_common(mut out, .V2, 239u8, 1u8, 2u8, msg)?
+    assert n == 21u64
+    assert std.bytes.eq(out[0u64..n], VEC_HEARTBEAT_V2)
+}
+
+test "official_vector_heartbeat_v2_signed_verify_and_encode" {
+    let frame: MavlinkFrameView = MavlinkFrameView.parse_common(VEC_HEARTBEAT_SIGNED)?
+    assert frame.header.version == .V2
+    assert frame.is_signed()
+    assert frame.wire_len() == 34u64
+    let .Some(sig) = frame.signature() else { assert false; return }
+    assert sig.link_id == 0u8
+    assert sig.timestamp == 0x0000_FFFF_FFFF_FFFFu64
+    frame.verify_signature(TEST_SECRET_KEY)?
+
+    // Re-encode with SliceMavlinkWriter and verify byte-for-byte identity
+    let msg: CommonMessage = CommonMessage.decode_frame(frame)?
+    let out: [u8; 64] = [0u8; 64]
+    let w: SliceMavlinkWriter = SliceMavlinkWriter.new()
+    let n: u64 = w.write_common_signed(
+        mut out,
+        239u8,
+        1u8,
+        2u8,
+        msg,
+        0u8,
+        0x0000_FFFF_FFFF_FFFFu64,
+        TEST_SECRET_KEY,
+    )?
+    assert n == 34u64
+    assert std.bytes.eq(out[0u64..n], VEC_HEARTBEAT_SIGNED)
+}
+
+test "official_vector_command_long_truncated_v2" {
+    let frame: MavlinkFrameView = MavlinkFrameView.parse_common(VEC_COMMAND_LONG_TRUNCATED_V2)?
+    assert frame.header.version == .V2
+    assert frame.header.payload_len == 30u8
+    assert frame.header.message_id == MSG_COMMAND_LONG
+    let .CommandLong(cmd) = CommonMessage.decode_frame(frame)? else { assert false; return }
+    assert cmd.command == MAV_CMD_SET_MESSAGE_INTERVAL
+    assert cmd.param1.to_bits() == 0x42E6_0000u32
+    assert cmd.param2.to_bits() == 0x459C_4000u32
+    assert cmd.target_system == 0u8
+    assert cmd.target_component == 0u8
+    assert cmd.confirmation == 0u8
+}
+
+test "official_vectors_param_value_bat1_and_hash_check" {
+    let f1: MavlinkFrameView = MavlinkFrameView.parse_common(VEC_PARAM_VALUE_BAT1)?
+    let .ParamValue(p1) = CommonMessage.decode_frame(f1)? else { assert false; return }
+    assert p1.param_value.to_bits() == 0xBF80_0000u32
+    assert p1.param_count == 1013u16
+    assert p1.param_index == 4u16
+    assert p1.param_type == MAV_PARAM_TYPE_REAL32
+    assert p1.param_id_len() == 15u64
+    assert std.bytes.eq(cstr_slice(p1.param_id), std.bytes.of_str("BAT1_R_INTERNAL"))
+
+    let out1: [u8; 64] = [0u8; 64]
+    let w1: SliceMavlinkWriter = SliceMavlinkWriter.new()
+    let n1: u64 = w1.write_common(mut out1, .V2, 0x5Au8, 1u8, 1u8, .ParamValue(p1))?
+    assert std.bytes.eq(out1[0u64..n1], VEC_PARAM_VALUE_BAT1)
+
+    let f2: MavlinkFrameView = MavlinkFrameView.parse_common(VEC_PARAM_VALUE_HASH_CHECK)?
+    let .ParamValue(p2) = CommonMessage.decode_frame(f2)? else { assert false; return }
+    assert p2.param_type == MAV_PARAM_TYPE_UINT32
+    assert p2.param_id_len() == 11u64
+    assert std.bytes.eq(cstr_slice(p2.param_id), std.bytes.of_str("_HASH_CHECK"))
+
+    let out2: [u8; 64] = [0u8; 64]
+    let w2: SliceMavlinkWriter = SliceMavlinkWriter.new()
+    let n2: u64 = w2.write_common(mut out2, .V2, 0xEDu8, 1u8, 1u8, .ParamValue(p2))?
+    assert std.bytes.eq(out2[0u64..n2], VEC_PARAM_VALUE_HASH_CHECK)
+}
+
+// ---------------------------------------------------------------------------
+// 3. MAVLink v2 Zero-Truncation Edge Cases
+// ---------------------------------------------------------------------------
+
+test "v2_zero_truncation_all_zero_payload_keeps_one_byte" {
+    let zeros: [u8; 16] = [0u8; 16]
+    assert v2_trimmed_payload_len(zeros) == 1u64
+    assert v2_trimmed_payload_len([]) == 0u64
+    assert v2_trimmed_payload_len([0u8]) == 1u64
+    assert v2_trimmed_payload_len([1u8, 0u8, 0u8]) == 1u64
+    assert v2_trimmed_payload_len([0u8, 0u8, 5u8]) == 3u64
+
+    // All-zero HEARTBEAT in V2 must emit payload_len = 1 (single 0x00 byte)
+    let hb: Heartbeat = Heartbeat {
+        custom_mode: 0u32,
+        mav_type: 0u8,
+        autopilot: 0u8,
+        base_mode: 0u8,
+        system_status: 0u8,
+        mavlink_version: 0u8,
+    }
+    let buf: [u8; 64] = [0u8; 64]
+    let w: SliceMavlinkWriter = SliceMavlinkWriter.new()
+    let n: u64 = w.write_common(mut buf, .V2, 7u8, 1u8, 1u8, .Heartbeat(hb))?
+    assert n == V2_HEADER_LEN + 1u64 + CHECKSUM_LEN
+    let frame: MavlinkFrameView = MavlinkFrameView.parse_common(buf[0u64..n])?
+    assert frame.header.payload_len == 1u8
+    assert frame.payload[0u64] == 0u8
+    let decoded: CommonMessage = CommonMessage.decode_frame(frame)?
+    assert decoded == .Heartbeat(hb)
+}
+
+test "v2_zero_truncation_mid_field_u32_and_u64" {
+    // SYSTEM_TIME with time_unix_usec = 0x0000_0000_0000_1234 and time_boot_ms = 0
+    // Trailing zeros truncate payload down to 2 bytes!
+    let st: SystemTime = SystemTime { time_unix_usec: 0x1234u64, time_boot_ms: 0u32 }
+    let buf: [u8; 64] = [0u8; 64]
+    let w: SliceMavlinkWriter = SliceMavlinkWriter.new()
+    let n: u64 = w.write_common(mut buf, .V2, 1u8, 1u8, 1u8, .SystemTime(st))?
+    let frame: MavlinkFrameView = MavlinkFrameView.parse_common(buf[0u64..n])?
+    assert frame.header.payload_len == 2u8
+    let decoded: CommonMessage = CommonMessage.decode_frame(frame)?
+    assert decoded == .SystemTime(st)
+}
+
+// ---------------------------------------------------------------------------
+// 4. MAVLink v2 Packet Signing Edge Cases & Tamper Detection
+// ---------------------------------------------------------------------------
+
+test "v2_signing_detects_every_tamper_region" {
+    let w: MavlinkWriter = MavlinkWriter.new()
+    let att: Attitude = Attitude {
+        time_boot_ms: 42000u32,
+        roll: 0.125f32,
+        pitch: -0.25f32,
+        yaw: 1.5f32,
+        rollspeed: 0.01f32,
+        pitchspeed: -0.02f32,
+        yawspeed: 0.03f32,
+    }
+    let _ = w.write_common_signed(11u8, 1u8, 1u8, .Attitude(att), 5u8, 0x0102_0304_0506u64, TEST_SECRET_KEY)?
+    let wire: [u8] = w.as_bytes()
+    let good: MavlinkFrameView = MavlinkFrameView.parse_common(wire)?
+    good.verify_signature(TEST_SECRET_KEY)?
+    let .Some(sig) = good.signature() else { assert false; return }
+    assert sig.link_id == 5u8
+    assert sig.timestamp == 0x0102_0304_0506u64
+
+    // Tamper signature tag byte
+    let mut_copy: [u8; 64] = [0u8; 64]
+    let n: u64 = wire.len()
+    let _ = std.slice.copy_bytes(mut mut_copy[0u64..n], wire)
+    mut_copy[n - 1u64] ^= 0x01u8
+    let f_bad_tag: MavlinkFrameView = MavlinkFrameView.parse_common(mut_copy[0u64..n])?
+    let r_tag: Result<(), MavlinkError> = try f_bad_tag.verify_signature(TEST_SECRET_KEY)
+    assert r_tag == .Err(MavlinkError.BadSignature)
+
+    // Tamper timestamp byte (CRC still passes, signature MUST fail)
+    let _ = std.slice.copy_bytes(mut mut_copy[0u64..n], wire)
+    mut_copy[n - 10u64] ^= 0x80u8
+    let f_bad_ts: MavlinkFrameView = MavlinkFrameView.parse_common(mut_copy[0u64..n])?
+    let r_ts: Result<(), MavlinkError> = try f_bad_ts.verify_signature(TEST_SECRET_KEY)
+    assert r_ts == .Err(MavlinkError.BadSignature)
+
+    // Tamper link_id byte (CRC still passes, signature MUST fail)
+    let _ = std.slice.copy_bytes(mut mut_copy[0u64..n], wire)
+    mut_copy[n - 13u64] ^= 0x01u8
+    let f_bad_link: MavlinkFrameView = MavlinkFrameView.parse_common(mut_copy[0u64..n])?
+    let r_link: Result<(), MavlinkError> = try f_bad_link.verify_signature(TEST_SECRET_KEY)
+    assert r_link == .Err(MavlinkError.BadSignature)
+
+    // Wrong 32-byte secret key
+    let wrong_key: [u8; 32] = [0xAAu8; 32]
+    let r_key: Result<(), MavlinkError> = try good.verify_signature(wrong_key)
+    assert r_key == .Err(MavlinkError.BadSignature)
+
+    // Invalid key length (16 bytes)
+    let short_key: [u8; 16] = [0u8; 16]
+    let r_short: Result<(), MavlinkError> = try good.verify_signature(short_key)
+    assert r_short == .Err(MavlinkError.InvalidKeyLength { len: 16u64 })
+
+    // Unsigned frame rejected by verify_signature
+    let unsigned: MavlinkFrameView = MavlinkFrameView.parse_common(VEC_HEARTBEAT_V2)?
+    let r_unsig: Result<(), MavlinkError> = try unsigned.verify_signature(TEST_SECRET_KEY)
+    assert r_unsig == .Err(MavlinkError.BadSignature)
+}
+
+// ---------------------------------------------------------------------------
+// 5. Framing Errors & Boundary Validation
+// ---------------------------------------------------------------------------
+
+test "framing_errors_magic_truncated_incompat_crc_unknown" {
+    // Empty input
+    assert (try MavlinkFrameView.parse([])) is .Err(MavlinkError.Truncated { .. })
+    // Bad magic
+    assert (try MavlinkFrameView.parse([0x00u8, 0x01u8, 0x02u8])) is .Err(MavlinkError.BadMagic { found: 0x00u8 })
+    // Truncated at every prefix length of V1 and V2 frames
+    let i: u64 = 1u64
+    while i < VEC_HEARTBEAT_V1.len() {
+        assert (try MavlinkFrameView.parse(VEC_HEARTBEAT_V1[0u64..i])) is .Err(MavlinkError.Truncated { .. })
+        i += 1u64
+    }
+    let j: u64 = 1u64
+    while j < VEC_HEARTBEAT_SIGNED.len() {
+        assert (try MavlinkFrameView.parse(VEC_HEARTBEAT_SIGNED[0u64..j])) is .Err(MavlinkError.Truncated { .. })
+        j += 1u64
+    }
+
+    // Unsupported incompat flag (0x80 and 0x02)
+    let bad_iflag: [u8; 21] = VEC_HEARTBEAT_V2
+    bad_iflag[2u64] = 0x80u8
+    assert (try MavlinkFrameView.parse(bad_iflag)) is .Err(MavlinkError.UnsupportedIncompatFlags { flags: 0x80u8 })
+    bad_iflag[2u64] = 0x02u8
+    assert (try MavlinkFrameView.parse(bad_iflag)) is .Err(MavlinkError.UnsupportedIncompatFlags { flags: 0x02u8 })
+
+    // Bad CRC
+    let bad_crc: [u8; 21] = VEC_HEARTBEAT_V2
+    bad_crc[20u64] ^= 0xFFu8
+    assert (try MavlinkFrameView.parse_common(bad_crc)) is .Err(MavlinkError.BadChecksum { .. })
+
+    // Unknown message ID (msgid = 12345)
+    let unk_buf: [u8; 32] = [0u8; 32]
+    let sw: SliceMavlinkWriter = SliceMavlinkWriter.new()
+    let unk_n: u64 = sw.write_raw_frame(mut unk_buf, .V2, 1u8, 1u8, 1u8, 12345u32, [1u8, 2u8], 42u8, 0u8, false)?
+    assert (try MavlinkFrameView.parse_common(unk_buf[0u64..unk_n])) is .Err(MavlinkError.UnknownMessageId { msgid: 12345u32 })
+    // parse_and_verify works for custom dialects!
+    let custom: MavlinkFrameView = MavlinkFrameView.parse_and_verify(unk_buf[0u64..unk_n], 42u8)?
+    assert custom.header.message_id == 12345u32
+}
+
+test "writer_error_bounds_and_v1_msgid_limit" {
+    let tiny: [u8; 4] = [0u8; 4]
+    let sw: SliceMavlinkWriter = SliceMavlinkWriter.new()
+    let r_small: Result<u64, MavlinkError> = try sw.write_raw_frame(mut tiny, .V1, 0u8, 1u8, 1u8, 0u32, [1u8], 50u8, 0u8, false)
+    assert r_small is .Err(MavlinkError.BufferTooSmall { .. })
+
+    let buf: [u8; 64] = [0u8; 64]
+    let r_v1_id: Result<u64, MavlinkError> = try sw.write_raw_frame(mut buf, .V1, 0u8, 1u8, 1u8, 256u32, [1u8], 0u8, 0u8, false)
+    assert r_v1_id == .Err(MavlinkError.InvalidVersionForMessage { msgid: 256u32 })
+
+    let r_v2_id: Result<u64, MavlinkError> = try sw.write_raw_frame(mut buf, .V2, 0u8, 1u8, 1u8, 0x0100_0000u32, [1u8], 0u8, 0u8, false)
+    assert r_v2_id == .Err(MavlinkError.InvalidVersionForMessage { msgid: 0x0100_0000u32 })
+
+    let too_big: [u8; 256] = [0u8; 256]
+    let big_out: [u8; 300] = [0u8; 300]
+    let r_big: Result<u64, MavlinkError> = try sw.write_raw_frame(mut big_out, .V2, 0u8, 1u8, 1u8, 0u32, too_big, 50u8, 0u8, false)
+    assert r_big == .Err(MavlinkError.PayloadTooLarge { max: 255u64, actual: 256u64 })
+}
+
+// ---------------------------------------------------------------------------
+// 6. Stream Iteration: Strict & SIMD-Resync Modes
+// ---------------------------------------------------------------------------
+
+test "frame_iter_strict_mixed_v1_v2_and_signed" {
+    let stream: std.bytes.Bytes = std.bytes.Bytes.new()
+    stream.push_bytes(VEC_HEARTBEAT_V1)
+    stream.push_bytes(VEC_HEARTBEAT_V2)
+    stream.push_bytes(VEC_HEARTBEAT_SIGNED)
+    stream.push_bytes(VEC_PARAM_VALUE_BAT1)
+
+    let it: MavlinkFrameIter = MavlinkFrameIter.new(stream.view_of())
+    let count: u64 = 0u64
+    let signed_count: u64 = 0u64
+    loop {
+        let .Some(f) = it.next_common()? else { break }
+        if f.is_signed() {
+            f.verify_signature(TEST_SECRET_KEY)?
+            signed_count += 1u64
+        }
+        let _ = CommonMessage.decode_frame(f)?
+        count += 1u64
+    }
+    assert count == 4u64
+    assert signed_count == 1u64
+    assert it.remaining().len() == 0u64
+    assert it.position() == stream.len()
+}
+
+test "frame_iter_resync_skips_noise_fake_stx_and_corrupt_frames" {
+    let stream: std.bytes.Bytes = std.bytes.Bytes.new()
+    // Leading noise + fake STX bytes
+    stream.push_bytes([0x00u8, 0xAAu8, 0xFEu8, 0x05u8, 0xFDu8, 0xFFu8, 0x80u8, 0x11u8])
+    // Corrupt CRC frame
+    let bad: [u8; 21] = VEC_HEARTBEAT_V2
+    bad[20u64] ^= 0x55u8
+    stream.push_bytes(bad)
+    // Valid V1 frame
+    stream.push_bytes(VEC_HEARTBEAT_V1)
+    // Interleaved noise with fake 0xFD + unsupported incompat flag
+    stream.push_bytes([0x99u8, 0xFDu8, 0x02u8, 0x40u8, 0x00u8, 0x12u8, 0x34u8])
+    // Valid V2 truncated COMMAND_LONG
+    stream.push_bytes(VEC_COMMAND_LONG_TRUNCATED_V2)
+    // Valid signed V2 frame
+    stream.push_bytes(VEC_HEARTBEAT_SIGNED)
+    // Trailing garbage
+    stream.push_bytes([0xFEu8, 0x20u8, 0x01u8])
+
+    let it: MavlinkFrameIter = MavlinkFrameIter.new_resync(stream.view_of())
+    let .Some(f1) = it.next_common()? else { assert false; return }
+    assert f1.header.version == .V1 && f1.header.message_id == MSG_HEARTBEAT
+
+    let .Some(f2) = it.next_common()? else { assert false; return }
+    assert f2.header.version == .V2 && f2.header.message_id == MSG_COMMAND_LONG
+
+    let .Some(f3) = it.next_common()? else { assert false; return }
+    assert f3.is_signed() && f3.header.message_id == MSG_HEARTBEAT
+    f3.verify_signature(TEST_SECRET_KEY)?
+
+    assert it.next_common()?.is_none()
+}
+
+// ---------------------------------------------------------------------------
+// 7. Round-Trip Tests for All 19 `common` Dialect Messages (V1 & V2)
+// ---------------------------------------------------------------------------
+
+test "roundtrip_msg_0_heartbeat_v1_v2" {
+    let m: Heartbeat = Heartbeat {
+        custom_mode: 0x0004_0001u32,
+        mav_type: MAV_TYPE_QUADROTOR,
+        autopilot: MAV_AUTOPILOT_PX4,
+        base_mode: MAV_MODE_FLAG_SAFETY_ARMED | MAV_MODE_FLAG_CUSTOM_MODE_ENABLED | MAV_MODE_FLAG_AUTO_ENABLED,
+        system_status: MAV_STATE_ACTIVE,
+        mavlink_version: 3u8,
+    }
+    assert roundtrip_common_msg(.V1, 1u8, 1u8, 1u8, .Heartbeat(m))? == .Heartbeat(m)
+    assert roundtrip_common_msg(.V2, 2u8, 1u8, 1u8, .Heartbeat(m))? == .Heartbeat(m)
+}
+
+test "roundtrip_msg_1_sys_status_v1_and_v2_extensions" {
+    let m: SysStatus = SysStatus {
+        onboard_control_sensors_present: 0x8003_FFFFu32,
+        onboard_control_sensors_enabled: 0x0001_FFFFu32,
+        onboard_control_sensors_health: 0x0001_FFEFu32,
+        load: 345u16,
+        voltage_battery: 15800u16,
+        current_battery: 1420i16,
+        drop_rate_comm: 12u16,
+        errors_comm: 3u16,
+        errors_count1: 1u16,
+        errors_count2: 2u16,
+        errors_count3: 0u16,
+        errors_count4: 4u16,
+        battery_remaining: 84i8,
+        onboard_control_sensors_present_extended: 0x0000_000Fu32,
+        onboard_control_sensors_enabled_extended: 0x0000_0007u32,
+        onboard_control_sensors_health_extended: 0x0000_0005u32,
+    }
+    // V2 preserves all extension fields
+    assert roundtrip_common_msg(.V2, 10u8, 1u8, 1u8, .SysStatus(m))? == .SysStatus(m)
+    // V1 strips extension fields and decodes them as 0
+    let .SysStatus(v1_dec) = roundtrip_common_msg(.V1, 11u8, 1u8, 1u8, .SysStatus(m))? else { assert false; return }
+    assert v1_dec.voltage_battery == 15800u16
+    assert v1_dec.battery_remaining == 84i8
+    assert v1_dec.onboard_control_sensors_present_extended == 0u32
+    assert v1_dec.onboard_control_sensors_enabled_extended == 0u32
+    assert v1_dec.onboard_control_sensors_health_extended == 0u32
+}
+
+test "roundtrip_msg_2_system_time_v1_v2" {
+    let m: SystemTime = SystemTime { time_unix_usec: 1735689600123456u64, time_boot_ms: 987654u32 }
+    assert roundtrip_common_msg(.V1, 3u8, 1u8, 1u8, .SystemTime(m))? == .SystemTime(m)
+    assert roundtrip_common_msg(.V2, 4u8, 1u8, 1u8, .SystemTime(m))? == .SystemTime(m)
+}
+
+test "roundtrip_msg_4_ping_v1_v2" {
+    let m: Ping = Ping { time_usec: 555666777888u64, seq: 99u32, target_system: 1u8, target_component: 1u8 }
+    assert roundtrip_common_msg(.V1, 5u8, 255u8, 190u8, .Ping(m))? == .Ping(m)
+    assert roundtrip_common_msg(.V2, 6u8, 255u8, 190u8, .Ping(m))? == .Ping(m)
+}
+
+test "roundtrip_msg_20_param_request_read_v1_v2" {
+    let m: ParamRequestRead = ParamRequestRead {
+        param_index: -1i16,
+        target_system: 1u8,
+        target_component: 1u8,
+        param_id: make_fixed16("MPC_XY_VEL_MAX"),
+    }
+    assert m.param_id_len() == 14u64
+    assert roundtrip_common_msg(.V1, 7u8, 255u8, 190u8, .ParamRequestRead(m))? == .ParamRequestRead(m)
+    assert roundtrip_common_msg(.V2, 8u8, 255u8, 190u8, .ParamRequestRead(m))? == .ParamRequestRead(m)
+}
+
+test "roundtrip_msg_22_param_value_v1_v2" {
+    let m: ParamValue = ParamValue {
+        param_value: 12.5f32,
+        param_count: 850u16,
+        param_index: 42u16,
+        param_id: make_fixed16("RTL_RETURN_ALT"),
+        param_type: MAV_PARAM_TYPE_REAL32,
+    }
+    assert roundtrip_common_msg(.V1, 9u8, 1u8, 1u8, .ParamValue(m))? == .ParamValue(m)
+    assert roundtrip_common_msg(.V2, 10u8, 1u8, 1u8, .ParamValue(m))? == .ParamValue(m)
+}
+
+test "roundtrip_msg_24_gps_raw_int_v1_and_v2_extensions" {
+    let m: GpsRawInt = GpsRawInt {
+        time_usec: 1735689600500000u64,
+        lat: -235505200i32,
+        lon: -466333080i32,
+        alt: 760250i32,
+        eph: 112u16,
+        epv: 145u16,
+        vel: 1230u16,
+        cog: 18540u16,
+        fix_type: GPS_FIX_TYPE_RTK_FIXED,
+        satellites_visible: 18u8,
+        alt_ellipsoid: 755100i32,
+        h_acc: 150u32,
+        v_acc: 210u32,
+        vel_acc: 35u32,
+        hdg_acc: 12000u32,
+        yaw: 18500u16,
+    }
+    assert roundtrip_common_msg(.V2, 12u8, 1u8, 1u8, .GpsRawInt(m))? == .GpsRawInt(m)
+    let .GpsRawInt(v1_dec) = roundtrip_common_msg(.V1, 13u8, 1u8, 1u8, .GpsRawInt(m))? else { assert false; return }
+    assert v1_dec.lat == -235505200i32
+    assert v1_dec.satellites_visible == 18u8
+    assert v1_dec.alt_ellipsoid == 0i32
+    assert v1_dec.yaw == 0u16
+}
+
+test "roundtrip_msg_27_raw_imu_v1_and_v2_extensions" {
+    let m: RawImu = RawImu {
+        time_usec: 99887766u64,
+        xacc: -12i16,
+        yacc: 34i16,
+        zacc: -981i16,
+        xgyro: 5i16,
+        ygyro: -7i16,
+        zgyro: 2i16,
+        xmag: 210i16,
+        ymag: -45i16,
+        zmag: 430i16,
+        id: 2u8,
+        temperature: 3450i16,
+    }
+    assert roundtrip_common_msg(.V2, 14u8, 1u8, 1u8, .RawImu(m))? == .RawImu(m)
+    let .RawImu(v1_dec) = roundtrip_common_msg(.V1, 15u8, 1u8, 1u8, .RawImu(m))? else { assert false; return }
+    assert v1_dec.zacc == -981i16
+    assert v1_dec.id == 0u8
+    assert v1_dec.temperature == 0i16
+}
+
+test "roundtrip_msg_30_attitude_v1_v2" {
+    let m: Attitude = Attitude {
+        time_boot_ms: 123456u32,
+        roll: 0.05f32,
+        pitch: -0.08f32,
+        yaw: 2.345f32,
+        rollspeed: 0.002f32,
+        pitchspeed: -0.003f32,
+        yawspeed: 0.015f32,
+    }
+    assert roundtrip_common_msg(.V1, 16u8, 1u8, 1u8, .Attitude(m))? == .Attitude(m)
+    assert roundtrip_common_msg(.V2, 17u8, 1u8, 1u8, .Attitude(m))? == .Attitude(m)
+}
+
+test "roundtrip_msg_32_local_position_ned_v1_v2" {
+    let m: LocalPositionNed = LocalPositionNed {
+        time_boot_ms: 234567u32,
+        x: 120.5f32,
+        y: -45.25f32,
+        z: -32.75f32,
+        vx: 8.5f32,
+        vy: -1.25f32,
+        vz: -0.5f32,
+    }
+    assert roundtrip_common_msg(.V1, 18u8, 1u8, 1u8, .LocalPositionNed(m))? == .LocalPositionNed(m)
+    assert roundtrip_common_msg(.V2, 19u8, 1u8, 1u8, .LocalPositionNed(m))? == .LocalPositionNed(m)
+}
+
+test "roundtrip_msg_33_global_position_int_v1_v2" {
+    let m: GlobalPositionInt = GlobalPositionInt {
+        time_boot_ms: 345678u32,
+        lat: -235505200i32,
+        lon: -466333080i32,
+        alt: 810500i32,
+        relative_alt: 50250i32,
+        vx: 850i16,
+        vy: -125i16,
+        vz: -50i16,
+        hdg: 18540u16,
+    }
+    assert roundtrip_common_msg(.V1, 20u8, 1u8, 1u8, .GlobalPositionInt(m))? == .GlobalPositionInt(m)
+    assert roundtrip_common_msg(.V2, 21u8, 1u8, 1u8, .GlobalPositionInt(m))? == .GlobalPositionInt(m)
+}
+
+test "roundtrip_msg_36_servo_output_raw_v1_and_v2_extensions" {
+    let m: ServoOutputRaw = ServoOutputRaw {
+        time_usec: 1234567u32,
+        servo1_raw: 1100u16,
+        servo2_raw: 1200u16,
+        servo3_raw: 1300u16,
+        servo4_raw: 1400u16,
+        servo5_raw: 1500u16,
+        servo6_raw: 1600u16,
+        servo7_raw: 1700u16,
+        servo8_raw: 1800u16,
+        port: 123u8,
+        servo9_raw: 1110u16,
+        servo10_raw: 1220u16,
+        servo11_raw: 1330u16,
+        servo12_raw: 1440u16,
+        servo13_raw: 1550u16,
+        servo14_raw: 1660u16,
+        servo15_raw: 1770u16,
+        servo16_raw: 1880u16,
+    }
+    assert roundtrip_common_msg(.V2, 22u8, 1u8, 1u8, .ServoOutputRaw(m))? == .ServoOutputRaw(m)
+    let .ServoOutputRaw(v1_dec) = roundtrip_common_msg(.V1, 23u8, 1u8, 1u8, .ServoOutputRaw(m))? else { assert false; return }
+    assert v1_dec.port == 123u8
+    assert v1_dec.servo4_raw == 1400u16
+    assert v1_dec.servo9_raw == 0u16
+    assert v1_dec.servo16_raw == 0u16
+}
+
+test "roundtrip_msg_73_mission_item_int_v1_and_v2_extensions" {
+    let m: MissionItemInt = MissionItemInt {
+        param1: 0.0f32,
+        param2: 2.5f32,
+        param3: 0.0f32,
+        param4: 90.0f32,
+        x: -235505200i32,
+        y: -466333080i32,
+        z: 65.0f32,
+        seq: 3u16,
+        command: MAV_CMD_NAV_WAYPOINT,
+        target_system: 1u8,
+        target_component: 1u8,
+        frame: MAV_FRAME_GLOBAL_RELATIVE_ALT_INT,
+        current: 1u8,
+        autocontinue: 1u8,
+        mission_type: 2u8,
+    }
+    assert roundtrip_common_msg(.V2, 24u8, 255u8, 190u8, .MissionItemInt(m))? == .MissionItemInt(m)
+    let .MissionItemInt(v1_dec) = roundtrip_common_msg(.V1, 25u8, 255u8, 190u8, .MissionItemInt(m))? else { assert false; return }
+    assert v1_dec.seq == 3u16
+    assert v1_dec.mission_type == 0u8
+}
+
+test "roundtrip_msg_74_vfr_hud_v1_v2" {
+    let m: VfrHud = VfrHud {
+        airspeed: 14.5f32,
+        groundspeed: 13.75f32,
+        alt: 85.25f32,
+        climb: 1.5f32,
+        heading: 245i16,
+        throttle: 62u16,
+    }
+    assert roundtrip_common_msg(.V1, 26u8, 1u8, 1u8, .VfrHud(m))? == .VfrHud(m)
+    assert roundtrip_common_msg(.V2, 27u8, 1u8, 1u8, .VfrHud(m))? == .VfrHud(m)
+}
+
+test "roundtrip_msg_76_command_long_v1_v2" {
+    let m: CommandLong = CommandLong {
+        param1: 1.0f32,
+        param2: 0.0f32,
+        param3: 0.0f32,
+        param4: 0.0f32,
+        param5: 0.0f32,
+        param6: 0.0f32,
+        param7: 0.0f32,
+        command: MAV_CMD_COMPONENT_ARM_DISARM,
+        target_system: 1u8,
+        target_component: 1u8,
+        confirmation: 0u8,
+    }
+    assert roundtrip_common_msg(.V1, 28u8, 255u8, 190u8, .CommandLong(m))? == .CommandLong(m)
+    assert roundtrip_common_msg(.V2, 29u8, 255u8, 190u8, .CommandLong(m))? == .CommandLong(m)
+}
+
+test "roundtrip_msg_77_command_ack_v1_strips_extensions" {
+    let m: CommandAck = CommandAck {
+        command: MAV_CMD_NAV_WAYPOINT,
+        result: MAV_RESULT_TEMPORARILY_REJECTED,
+        progress: 2u8,
+        result_param2: 3i32,
+        target_system: 4u8,
+        target_component: 5u8,
+    }
+    // Verify V1 exact wire length == 1 + 5 + 3 + 2 = 11 bytes (matches rust-mavlink test_extensions_v1!)
+    let buf: [u8; 32] = [0u8; 32]
+    let sw: SliceMavlinkWriter = SliceMavlinkWriter.new()
+    let v1_len: u64 = sw.write_common(mut buf, .V1, 239u8, 1u8, 2u8, .CommandAck(m))?
+    assert v1_len == 11u64
+    let f1: MavlinkFrameView = MavlinkFrameView.parse_common(buf[0u64..v1_len])?
+    let .CommandAck(v1_dec) = CommonMessage.decode_frame(f1)? else { assert false; return }
+    assert v1_dec.command == MAV_CMD_NAV_WAYPOINT
+    assert v1_dec.result == MAV_RESULT_TEMPORARILY_REJECTED
+    assert v1_dec.progress == 0u8
+    assert v1_dec.result_param2 == 0i32
+    assert v1_dec.target_system == 0u8
+    assert v1_dec.target_component == 0u8
+
+    // V2 preserves all 4 extension fields
+    assert roundtrip_common_msg(.V2, 30u8, 1u8, 1u8, .CommandAck(m))? == .CommandAck(m)
+}
+
+test "roundtrip_msg_105_highres_imu_v1_and_v2_extensions" {
+    let m: HighresImu = HighresImu {
+        time_usec: 123456789012u64,
+        xacc: 0.125f32,
+        yacc: -0.25f32,
+        zacc: -9.8125f32,
+        xgyro: 0.01f32,
+        ygyro: -0.02f32,
+        zgyro: 0.03f32,
+        xmag: 0.25f32,
+        ymag: -0.125f32,
+        zmag: 0.5f32,
+        abs_pressure: 1013.25f32,
+        diff_pressure: 1.5f32,
+        pressure_alt: 760.5f32,
+        temperature: 28.5f32,
+        fields_updated: 0x1FFFu16,
+        id: 1u8,
+    }
+    assert roundtrip_common_msg(.V2, 31u8, 1u8, 1u8, .HighresImu(m))? == .HighresImu(m)
+    let .HighresImu(v1_dec) = roundtrip_common_msg(.V1, 32u8, 1u8, 1u8, .HighresImu(m))? else { assert false; return }
+    assert v1_dec.fields_updated == 0x1FFFu16
+    assert v1_dec.id == 0u8
+}
+
+test "roundtrip_msg_147_battery_status_v1_and_v2_extensions" {
+    let m: BatteryStatus = BatteryStatus {
+        current_consumed: 1250i32,
+        energy_consumed: 720i32,
+        temperature: 3250i16,
+        voltages: [4120u16, 4118u16, 4121u16, 4119u16, 4117u16, 4120u16, 65535u16, 65535u16, 65535u16, 65535u16],
+        current_battery: 1850i16,
+        id: 0u8,
+        battery_function: 2u8,
+        battery_type: 1u8,
+        battery_remaining: 78i8,
+        time_remaining: 940i32,
+        charge_state: 1u8,
+        voltages_ext: [4115u16, 4116u16, 0u16, 0u16],
+        mode: 1u8,
+        fault_bitmask: 0x0000_0008u32,
+    }
+    assert roundtrip_common_msg(.V2, 33u8, 1u8, 1u8, .BatteryStatus(m))? == .BatteryStatus(m)
+    let .BatteryStatus(v1_dec) = roundtrip_common_msg(.V1, 34u8, 1u8, 1u8, .BatteryStatus(m))? else { assert false; return }
+    assert v1_dec.voltages[0u64] == 4120u16
+    assert v1_dec.battery_remaining == 78i8
+    assert v1_dec.time_remaining == 0i32
+    assert v1_dec.fault_bitmask == 0u32
+}
+
+test "roundtrip_msg_253_statustext_v1_and_v2_extensions" {
+    let m: StatusText = StatusText {
+        severity: MAV_SEVERITY_INFO,
+        text: make_fixed50("EKF3 IMU0 is using GPS"),
+        id: 77u16,
+        chunk_seq: 1u8,
+    }
+    assert m.text_len() == 22u64
+    assert roundtrip_common_msg(.V2, 35u8, 1u8, 1u8, .StatusText(m))? == .StatusText(m)
+    let .StatusText(v1_dec) = roundtrip_common_msg(.V1, 36u8, 1u8, 1u8, .StatusText(m))? else { assert false; return }
+    assert v1_dec.severity == MAV_SEVERITY_INFO
+    assert v1_dec.text_len() == 22u64
+    assert v1_dec.id == 0u16
+    assert v1_dec.chunk_seq == 0u8
+}
+
+test "growable_mavlink_writer_multi_frame_stream" {
+    let w: MavlinkWriter = MavlinkWriter.with_capacity(256u64)
+    assert w.is_empty()
+    let hb: Heartbeat = Heartbeat {
+        custom_mode: 1u32,
+        mav_type: MAV_TYPE_QUADROTOR,
+        autopilot: MAV_AUTOPILOT_PX4,
+        base_mode: MAV_MODE_FLAG_SAFETY_ARMED,
+        system_status: MAV_STATE_ACTIVE,
+        mavlink_version: 3u8,
+    }
+    let vfr: VfrHud = VfrHud {
+        airspeed: 12.0f32,
+        groundspeed: 11.5f32,
+        alt: 40.0f32,
+        climb: 0.5f32,
+        heading: 180i16,
+        throttle: 55u16,
+    }
+    let _ = w.write_common(.V1, 0u8, 1u8, 1u8, .Heartbeat(hb))?
+    let _ = w.write_common(.V2, 1u8, 1u8, 1u8, .VfrHud(vfr))?
+    let _ = w.write_common_signed(2u8, 1u8, 1u8, .Heartbeat(hb), 3u8, 1000000u64, TEST_SECRET_KEY)?
+    assert !w.is_empty()
+    let total_len: u64 = w.len()
+    let raw: Vec<u8> = w.into_vec()
+    assert raw.len() == total_len
+
+    let it: MavlinkFrameIter = MavlinkFrameIter.new(raw)
+    let .Some(f0) = it.next_common()? else { assert false; return }
+    assert CommonMessage.decode_frame(f0)? == .Heartbeat(hb)
+    let .Some(f1) = it.next_common()? else { assert false; return }
+    assert CommonMessage.decode_frame(f1)? == .VfrHud(vfr)
+    let .Some(f2) = it.next_common()? else { assert false; return }
+    f2.verify_signature(TEST_SECRET_KEY)?
+    assert CommonMessage.decode_frame(f2)? == .Heartbeat(hb)
+    assert it.next_common()?.is_none()
+}
