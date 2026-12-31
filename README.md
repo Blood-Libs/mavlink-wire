@@ -128,6 +128,27 @@ let n: u64 = w.write_common_signed(mut buf, 1u8, 1u8, 1u8, .Heartbeat(hb), 0u8, 
 - Experimental `IFLAG_SYSID32` (`0x02`) 32-bit system IDs are rejected with
   `MavlinkError.UnsupportedIncompatFlags` in `v0.1.0`.
 
+<!-- blood-libs:benchmarks:start -->
+## Benchmarks (Blood `v0.0.26` / pkg `v0.1.0` vs Rust `1.101`)
+
+Measured on Linux x86_64 (AMD Ryzen 9 9950X3D, Ubuntu 24.04 Docker, Clang 18.1.3, LLD/`wasm-ld` 18.1.3, `rustc 1.101.0`, Node.js v22.24.0 V8, `wasm-opt` 108, `gzip -9 -n`) against `mavlink` 0.21.1 using identical fixtures, identical FNV-1a 64-bit output checksums (`14583414326811963899`), ABBA interleaving, and `5×` liveness gates. Full harness and all 260 libraries: [`Blood-Libs/benchmarks`](https://github.com/Blood-Libs/benchmarks).
+
+**Workload:** 255-mavlink-wire Benchmark Workload (MAVLink v1 & v2 Binary Wire Protocol Codec)
+
+| Metric | Blood `v0.0.26` (`0 unsafe`) | Rust `1.101` (`lto=fat`) | Comparison |
+|---|---:|---:|---|
+| **Native x86_64 speed** (median, 15 ABBA) | 0.268 ms/call | 0.383 ms/call | **Blood 1.43× faster** |
+| **Native Peak RSS** (`/usr/bin/time -v`) | 1860 KiB | 2412 KiB | -23% |
+| **Native ELF binary** (stripped release) | 152.0 KiB | 382.6 KiB | -60% |
+| **Release build time** (cold) | 2.1s | 13.0s | 6.2× faster Blood build |
+| **WASM32 speed** (Node V8, 0 host imports) | 0.307 ms/call | 0.412 ms/call | **Blood 1.34× faster** |
+| **WASM32 `speed` size** (raw / `gzip -9 -n`) | 22.6 KiB / **7.7 KiB** | 95.7 KiB / 28.8 KiB | -73% gzip |
+| **WASM32 `size + wasm-opt -Oz`** (raw / gz) | 12.4 KiB / **5.3 KiB** | 205.5 KiB / 52.3 KiB | -90% gzip |
+| **Native LLVM test suite** (`--engine native`) | `ok listed=0 picked=48 executed=48 passed=48 failed=0 skipped=0 refused=0` (0.90s) | — | 0 failed, 0 refused |
+
+> **Honest note:** **Blood is 1.43× faster natively** (`0.268 ms` vs `0.383 ms`) and **Blood is 1.34× faster in WASM32** (-90% `Oz` gz), with `0 unsafe`, `caps: []`, -60% native ELF, and -23% Peak RSS.
+<!-- blood-libs:benchmarks:end -->
+
 ## Credits & License
 
 Licensed under the **Apache License, Version 2.0** (see [`LICENSE`](LICENSE)).
