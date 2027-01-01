@@ -1,0 +1,26 @@
+# mavlink-wire (Blood-Libs)
+
+> Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-dep UAV/Drone MAVLink v1 & v2 binary telemetry wire codec: 4x-unrolled CRC-16/MCRF4XX + CRC_EXTRA, v2 zero-truncation, SHA-256_48 packet signing, 19 common messages & zero-alloc writers
+
+- Version: v0.1.0
+- Package name: mavlink_wire
+- Install: `blood pkg add github:Blood-Libs/mavlink-wire@v0.1.0 --name mavlink_wire`
+- License: Apache-2.0
+- Purity: caps: [], 0 unsafe, freestanding wasm32-unknown-unknown
+- Category: Wire & Network Protocols
+- Repository: https://github.com/Blood-Libs/mavlink-wire
+- Docs: https://blood-libs.github.io/mavlink-wire/
+- Benchmarks: https://blood-libs.github.io/benchmarks/
+
+## Benchmark Summary (vs Rust 1.101, Ryzen 9 9950X3D)
+- Native x86_64: Blood 0.268 ms vs Rust 0.383 ms (1.43x Rust/Blood)
+- WASM32: Blood 0.307 ms vs Rust 0.412 ms
+- Native ELF: Blood 152.0 KiB vs Rust 382.6 KiB (-60%)
+- Peak RSS: Blood 1860 KiB vs Rust 2412 KiB (-23%)
+
+## Modules (5 source files, 4212 LOC, 13 pub fn)
+- `common.blood` (1778 LOC, 6 pub fn, 163 pub types)
+- `crc.blood` (101 LOC, 5 pub fn, 1 pub types)
+- `error.blood` (28 LOC, 0 pub fn, 1 pub types)
+- `frame.blood` (533 LOC, 2 pub fn, 19 pub types)
+- `writer.blood` (403 LOC, 0 pub fn, 2 pub types)
